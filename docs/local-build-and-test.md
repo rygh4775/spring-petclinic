@@ -30,16 +30,20 @@ DB 스키마와 초기 데이터는 `src/main/resources/db/{h2,hsqldb,mysql,post
 머신에 JDK와 Docker Compose 플러그인이 없었다. 둘 다 sudo 없이 사용자 홈에 설치했다.
 
 ```bash
-# JDK 17 (Amazon Corretto 17.0.21.1, SHA-256 검증 후 압축 해제)
+# JDK 17 (Amazon Corretto 17.0.21.1) — SHA-256이 일치할 때만 압축 해제
 mkdir -p ~/.jdks/corretto-17 && cd ~/.jdks/corretto-17
-curl -fsSL -o jdk.tar.gz https://corretto.aws/downloads/latest/amazon-corretto-17-aarch64-linux-jdk.tar.gz
-tar xzf jdk.tar.gz --strip-components=1 && rm jdk.tar.gz
+JDK_URL=https://corretto.aws/downloads/latest/amazon-corretto-17-aarch64-linux-jdk.tar.gz
+JDK_SHA_URL=https://corretto.aws/downloads/latest_sha256/amazon-corretto-17-aarch64-linux-jdk.tar.gz
+curl -fsSL -o jdk.tar.gz "$JDK_URL" \
+  && echo "$(curl -fsSL "$JDK_SHA_URL")  jdk.tar.gz" | sha256sum -c - \
+  && tar xzf jdk.tar.gz --strip-components=1 && rm jdk.tar.gz
 
-# Docker Compose 플러그인 v5.8.1 (SHA-256 검증 후 설치)
-mkdir -p ~/.docker/cli-plugins
-curl -fsSL -o ~/.docker/cli-plugins/docker-compose \
-  https://github.com/docker/compose/releases/download/v5.8.1/docker-compose-linux-aarch64
-chmod +x ~/.docker/cli-plugins/docker-compose
+# Docker Compose 플러그인 v5.8.1 — SHA-256이 일치할 때만 설치
+mkdir -p ~/.docker/cli-plugins /tmp/compose-dl && cd /tmp/compose-dl
+COMPOSE_URL=https://github.com/docker/compose/releases/download/v5.8.1/docker-compose-linux-aarch64
+curl -fsSL -O "$COMPOSE_URL" && curl -fsSL -O "$COMPOSE_URL.sha256" \
+  && sha256sum -c docker-compose-linux-aarch64.sha256 \
+  && install -m 755 docker-compose-linux-aarch64 ~/.docker/cli-plugins/docker-compose
 ```
 
 `java`는 PATH에 등록하지 않았으므로 셸마다 아래를 먼저 실행한다.
