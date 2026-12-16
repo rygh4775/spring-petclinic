@@ -3,6 +3,7 @@
 #   BASE_SHA        tip of the target branch (first parent of the checked-out merge commit)
 #   HEAD_SHA        the checked-out merge commit
 #   BASE_DIR        a checkout of BASE_SHA, used to tell pre-existing findings from introduced ones
+#   REVIEW_DIR      the .review directory holding the pipeline (REVIEW_SCRIPTS is its scripts/)
 #   REVIEW_SCRIPTS  the pipeline scripts to run: the base branch's copy, so a pull request
 #                   cannot change the checks that judge it. Falls back to the pull request's
 #                   copy only when the base branch has none yet.
@@ -30,5 +31,6 @@ fi
   echo "HEAD_SHA=$head_sha"
   echo "BASE_DIR=$base_dir"
   echo "REVIEW_SCRIPTS=$scripts"
+  echo "REVIEW_DIR=$(dirname "$scripts")"
 } >> "$GITHUB_ENV"
 echo "base=$base_sha head=$head_sha scripts=$scripts"
