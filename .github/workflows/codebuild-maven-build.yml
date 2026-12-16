@@ -1,0 +1,27 @@
+# Builds the project with Maven on a CodeBuild-hosted GitHub Actions runner.
+# The runs-on label must match the CodeBuild runner project name (petclinic-gha-runner, us-east-1).
+# See https://docs.aws.amazon.com/codebuild/latest/userguide/action-runner.html
+
+name: Java CI with Maven (CodeBuild runner)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+
+    runs-on:
+      - codebuild-petclinic-gha-runner-${{ github.run_id }}-${{ github.run_attempt }}
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6.3.0
+        with:
+          java-version: '17'
+          distribution: 'corretto'
+          cache: maven
+      - name: Build with Maven Wrapper
+        run: ./mvnw -B verify

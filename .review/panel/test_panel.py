@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""Unit tests for the deterministic parts of the review panel. Run inside the panel environment:
+python .review/panel/test_panel.py"""
+
+import os
+import sys
+import tempfile
+import unittest
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import comment  # noqa: E402
+import common  # noqa: E402
+import verify  # noqa: E402
+
+FILE = "src/A.java"
+CONTENT = "class A {\n\tint page(int p) {\n\t\treturn p - 1;\n\t}\n}\n"
+
+
+def result(start=3, quote="return p - 1;", seat="correctness", severity="important", path=FILE, end=None):
+    finding = {
+        "file": path,
+        "start_line": start,
+        "end_line": end or start,
+        "quoted_code": quote,
+        "severity": severity,
+        "origin": "introduced",
+        "title": "t",
+        "explanation": "e",
+    }
+    return common.sarif_result(finding, seat, "us.anthropic.claude-sonnet-5-5")
+
+
+class PanelTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        os.makedirs(os.path.join(self.tmp.name, "src"))
+        with open(os.path.join(self.tmp.name, FILE), "w", encoding="utf-8") as f:
+            f.write(CONTENT)
+        with open(os.path.join(self.tmp.name, "..", "outside.txt"), "w", encoding="utf-8") as f:
+            f.write("secret\n")
+        self.reader = common.RepoReader(self.tmp.name)
+
+    def tearDown(self):
+        os.remove(os.path.join(self.tmp.name, "..", "outside.txt"))
+        self.tmp.cleanup()
+
+    # Stage 1: deterministic anchoring
+    def test_matching_quote_is_anchored(self):
+        self.assertEqual(verify.anchor(self.reader, result()), (True, "anchored"))
+
+    def test_whitespace_differences_are_ignored(self):
+        self.assertTrue(verify.anchor(self.reader, result(quote="  return   p - 1;  "))[0])
+
+    def test_nearby_quote_is_re_anchored(self):
+        r = result(start=5, end=900)
+        self.assertTrue(verify.anchor(self.reader, r)[0])
+        region = r["locations"][0]["physicalLocation"]["region"]
+        self.assertEqual((region["startLine"], region["endLine"]), (3, 3))
+
+    def test_quote_spanning_a_blank_line_is_anchored(self):
+        with open(os.path.join(self.tmp.name, "src", "B.java"), "w", encoding="utf-8") as f:
+            f.write("int a;\n\nint b;\nint c;\n")
+        r = result(path="src/B.java", start=1, quote="int a;\n\nint b;")
+        self.assertTrue(verify.anchor(self.reader, r)[0])
+        region = r["locations"][0]["physicalLocation"]["region"]
+        self.assertEqual((region["startLine"], region["endLine"]), (1, 3))
+
+    def test_made_up_quote_is_discarded(self):
+        self.assertFalse(verify.anchor(self.reader, result(quote="int madeUp = 42;"))[0])
+
+    def test_missing_file_is_discarded(self):
+        self.assertFalse(verify.anchor(self.reader, result(path="src/Missing.java"))[0])
+
+    def test_line_outside_file_is_discarded(self):
+        self.assertFalse(verify.anchor(self.reader, result(start=400))[0])
+
+    def test_empty_quote_is_discarded(self):
+        self.assertFalse(verify.anchor(self.reader, result(quote="  \n"))[0])
+
+    def test_path_outside_repository_is_discarded(self):
+        self.assertFalse(verify.anchor(self.reader, result(path="../outside.txt", start=1, quote="secret"))[0])
+
+    # Repository tools stay inside the checkout
+    def test_reader_refuses_paths_outside_the_repository(self):
+        self.assertTrue(self.reader.read_file("../outside.txt").startswith("error:"))
+        self.assertTrue(self.reader.list_dir("..").startswith("error:"))
+        self.assertTrue(self.reader.read_file(".git/config").startswith("error:"))
+
+    def test_reader_reads_and_searches(self):
+        self.assertIn("return p - 1;", self.reader.read_file(FILE))
+        self.assertIn(f"{FILE}:3:", self.reader.search(r"p - 1"))
+
+    # Duplicates and routing
+    def judged(self, status="verified", **kwargs):
+        r = result(**kwargs)
+        r["properties"]["verification"] = {"status": status}
+        return r
+
+    def test_overlapping_findings_from_different_seats_are_grouped(self):
+        grouped = verify.group_reports([self.judged(seat="operations", severity="minor"), self.judged(seat="security")])
+        self.assertEqual(len(grouped), 1)
+        self.assertEqual(grouped[0]["properties"]["seat"], "security")
+        self.assertEqual(grouped[0]["properties"]["also_reported_by"][0]["seat"], "operations")
+
+    def test_findings_from_the_same_seat_stay_separate(self):
+        self.assertEqual(len(verify.group_reports([self.judged(), self.judged()])), 2)
+
+    def test_findings_with_different_status_stay_separate(self):
+        grouped = verify.group_reports([self.judged(seat="security"), self.judged("needs_human", seat="operations")])
+        self.assertEqual(len(grouped), 2)
+
+    def test_findings_on_different_lines_stay_separate(self):
+        other = self.judged(start=2, quote="int page(int p) {", seat="security")
+        self.assertEqual(len(verify.group_reports([other, self.judged()])), 2)
+
+    def test_routing_thresholds(self):
+        t = {"valid_threshold": 0.7, "invalid_threshold": 0.7}
+        self.assertEqual(verify.route({"verdict": "valid", "confidence": 0.9}, t), "verified")
+        self.assertEqual(verify.route({"verdict": "valid", "confidence": 0.5}, t), "needs_human")
+        self.assertEqual(verify.route({"verdict": "invalid", "confidence": 0.9}, t), "rejected")
+        self.assertEqual(verify.route({"verdict": "invalid", "confidence": 0.5}, t), "needs_human")
+        self.assertEqual(verify.route({"verdict": "escalate", "confidence": 0.99}, t), "needs_human")
+
+    # Model choice
+    def test_model_from_another_family_is_preferred(self):
+        models = ["us.anthropic.claude-sonnet-5-5", "us.openai.gpt-6.2-sol"]
+        self.assertEqual(common.candidate_models(models, "anthropic")[0], "us.openai.gpt-6.2-sol")
+        self.assertEqual(common.candidate_models(models, "openai")[0], "us.anthropic.claude-sonnet-5-5")
+        self.assertEqual(common.candidate_models(models, None), models)
+
+    def test_fallback_moves_to_the_next_model(self):
+        def call(model_id):
+            if "openai" in model_id:
+                raise RuntimeError("throttled")
+            return "ok"
+
+        models = ["us.anthropic.claude-sonnet-5-5", "us.openai.gpt-6.2-sol"]
+        self.assertEqual(common.run_with_fallback(models, "anthropic", call), ("us.anthropic.claude-sonnet-5-5", "ok"))
+
+    # Comment rendering
+    def test_comment_neutralises_mentions_and_markup(self):
+        self.assertNotIn("@octocat", comment.clean("ping @octocat <img>"))
+        self.assertNotIn("<img>", comment.clean("ping @octocat <img>"))
+        cleaned = comment.clean("see [here](https://evil.example/x) or www.evil.example")
+        self.assertNotIn("[here](", cleaned)
+        self.assertNotIn("https://", cleaned)
+        self.assertNotIn("www.evil", cleaned)
+
+    def test_comment_summary_counts(self):
+        r = result()
+        r["properties"]["verification"] = {"status": "verified", "verdict": "valid", "confidence": 0.9, "reason": "r"}
+        report = {
+            "head": "a" * 40,
+            "tier": "T2",
+            "change_size": "1 file changed",
+            "seats": [],
+            "counts": {"reported": 1, "discarded_unanchored": 0, "grouped_duplicates": 0, "rejected_by_judge": 0},
+        }
+        body = comment.build_body(report, [r], "o/r")
+        self.assertIn("important 1건, minor 0건", body)
+        self.assertIn(f"https://github.com/o/r/blob/{'a' * 40}/{FILE}#L3", body)
+
+
+if __name__ == "__main__":
+    unittest.main()

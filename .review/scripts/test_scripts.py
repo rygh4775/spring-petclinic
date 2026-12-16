@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""Unit tests for the review pipeline scripts. Run: python3 .review/scripts/test_scripts.py"""
+
+import json
+import os
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.dont_write_bytecode = True
+
+import risk_tier  # noqa: E402
+import sarif_new  # noqa: E402
+
+with open(os.path.join(HERE, "..", "tiers.json"), encoding="utf-8") as f:
+    RULES = json.load(f)
+
+
+def tier(files, added=()):
+    return risk_tier.classify(list(files), list(added), RULES)
+
+
+class RiskTierTest(unittest.TestCase):
+    def test_docs_only_is_t1(self):
+        self.assertEqual(tier([("M", "README.md")])["tier"], "T1")
+
+    def test_source_change_is_t2(self):
+        result = tier([("M", "src/main/java/org/springframework/samples/petclinic/owner/Owner.java")])
+        self.assertEqual(result["tier"], "T2")
+
+    def test_docs_plus_source_is_t2(self):
+        self.assertEqual(tier([("M", "README.md"), ("M", "src/main/java/A.java")])["tier"], "T2")
+
+    def test_critical_paths_are_t3(self):
+        for path in [
+            ".github/workflows/maven-build.yml",
+            ".review/tiers.json",
+            ".review/scripts/risk_tier.py",
+            "pom.xml",
+            "build.gradle",
+            "k8s/db.yml",
+            "src/main/resources/db/h2/schema.sql",
+            "src/main/resources/application-postgres.properties",
+        ]:
+            self.assertEqual(tier([("M", path)])["tier"], "T3", path)
+
+    def test_one_critical_file_makes_whole_change_t3(self):
+        self.assertEqual(tier([("M", "README.md"), ("M", "pom.xml")])["tier"], "T3")
+
+    def test_suppression_escalates_one_level(self):
+        result = tier([("M", "src/main/java/A.java")], [("src/main/java/A.java", '@SuppressWarnings("unchecked")')])
+        self.assertEqual(result["base_tier"], "T2")
+        self.assertEqual(result["tier"], "T3")
+        self.assertEqual(result["escalations"][0]["id"], "suppression-added")
+
+    def test_disabled_test_escalates(self):
+        result = tier([("M", "src/test/java/ATests.java")], [("src/test/java/ATests.java", "    @Disabled")])
+        self.assertEqual(result["tier"], "T3")
+
+    def test_removed_test_escalates(self):
+        result = tier([("D", "src/test/java/ATests.java")])
+        self.assertEqual(result["tier"], "T3")
+        self.assertEqual(result["escalations"][0]["id"], "test-removed")
+
+    def test_escalation_from_t1(self):
+        result = tier([("M", "README.md")], [("README.md", "run with -DskipTests")])
+        self.assertEqual(result["tier"], "T2")
+
+    def test_tier_is_capped_at_t3(self):
+        added = [("src/test/java/ATests.java", "@Disabled @SuppressWarnings")]
+        result = tier([("M", "pom.xml"), ("D", "src/test/java/BTests.java"), ("M", "src/test/java/ATests.java")], added)
+        self.assertEqual(result["tier"], "T3")
+
+    def test_rules_file_does_not_trigger_its_own_patterns(self):
+        result = tier([("M", ".review/tiers.json")], [(".review/tiers.json", '"@Disabled|@SuppressWarnings"')])
+        self.assertEqual(result["escalations"], [])
+
+    def test_scanner_configuration_is_t3(self):
+        for path in [".gitleaks.toml", ".gitleaksignore", ".semgrepignore", ".trivyignore", ".trivyignore.yaml"]:
+            self.assertEqual(tier([("A", path)])["tier"], "T3", path)
+
+    def test_empty_change(self):
+        self.assertEqual(tier([])["tier"], "T1")
+
+
+def sarif(*findings):
+    results = [
+        {
+            "ruleId": rule,
+            "message": {"text": message},
+            "locations": [{"physicalLocation": {"artifactLocation": {"uri": uri}, "region": {"startLine": line}}}],
+        }
+        for rule, uri, message, line in findings
+    ]
+    return {"version": "2.1.0", "runs": [{"tool": {"driver": {"name": "test"}}, "results": results}]}
+
+
+class SarifNewTest(unittest.TestCase):
+    def test_identical_reports_introduce_nothing(self):
+        report = sarif(("R1", "k8s/db.yml", "bad", 3))
+        self.assertEqual(sarif_new.results_of(sarif_new.new_findings(report, report)), [])
+
+    def test_moved_finding_is_pre_existing(self):
+        base = sarif(("R1", "k8s/db.yml", "bad", 3))
+        head = sarif(("R1", "k8s/db.yml", "bad", 40))
+        self.assertEqual(sarif_new.results_of(sarif_new.new_findings(base, head)), [])
+
+    def test_new_rule_is_introduced(self):
+        base = sarif(("R1", "k8s/db.yml", "bad", 3))
+        head = sarif(("R1", "k8s/db.yml", "bad", 3), ("R2", "k8s/db.yml", "worse", 9))
+        new = sarif_new.results_of(sarif_new.new_findings(base, head))
+        self.assertEqual([r["ruleId"] for r in new], ["R2"])
+
+    def test_second_instance_of_same_finding_is_introduced(self):
+        base = sarif(("R1", "k8s/db.yml", "bad", 3))
+        head = sarif(("R1", "k8s/db.yml", "bad", 3), ("R1", "k8s/db.yml", "bad", 30))
+        self.assertEqual(len(sarif_new.results_of(sarif_new.new_findings(base, head))), 1)
+
+    def test_same_rule_in_another_file_is_introduced(self):
+        base = sarif(("R1", "k8s/db.yml", "bad", 3))
+        head = sarif(("R1", "k8s/db.yml", "bad", 3), ("R1", "k8s/new.yml", "bad", 3))
+        new = sarif_new.results_of(sarif_new.new_findings(base, head))
+        self.assertEqual(sarif_new.finding_key(new[0])[1], "k8s/new.yml")
+
+    def test_empty_base(self):
+        head = sarif(("R1", "a", "m", 1))
+        self.assertEqual(len(sarif_new.results_of(sarif_new.new_findings({"runs": []}, head))), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

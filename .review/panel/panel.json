@@ -1,0 +1,25 @@
+{
+  "_comment": "AI review panel. Each seat reviews one focus area in a fresh session. For every seat the first model whose family differs from the change author's model family is used, so the reviewer does not share the author's blind spots; the judge likewise avoids the family of the seat whose finding it checks.",
+  "region": "us-east-1",
+  "max_diff_chars": 60000,
+  "max_findings_per_seat": 12,
+  "seats": {
+    "correctness": {
+      "prompt": "prompts/correctness.md",
+      "models": ["us.anthropic.claude-sonnet-5-5", "us.openai.gpt-6.2-sol"]
+    },
+    "security": {
+      "prompt": "prompts/security.md",
+      "models": ["us.anthropic.claude-sonnet-5-5", "us.openai.gpt-6.2-sol"]
+    },
+    "operations": {
+      "prompt": "prompts/operations.md",
+      "models": ["us.anthropic.claude-sonnet-5-5", "us.openai.gpt-6.2-sol"]
+    }
+  },
+  "judge": {
+    "models": ["us.openai.gpt-6.2-sol", "us.anthropic.claude-sonnet-5-5"],
+    "valid_threshold": 0.7,
+    "invalid_threshold": 0.7
+  }
+}
