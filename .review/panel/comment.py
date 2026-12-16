@@ -74,13 +74,23 @@ def gate_section(gate):
         "",
         f"필요한 사람 리뷰: {decision['review_depth']} (승인 {decision['required_approvals']}명)",
     ]
+    provenance = gate.get("provenance") or {}
+    if provenance.get("agent_authored"):
+        models = ", ".join(provenance.get("models") or ["모델 미기록"])
+        requesters = ", ".join(provenance.get("requesters") or ["요청자 미기록"])
+        parts += [
+            "",
+            f"작성: AI 에이전트 ({clean(models)}) · 요청자: {clean(requesters)}. "
+            "요청자는 이 변경의 작성자이므로 리뷰어 수에 포함되지 않습니다.",
+        ]
     if decision["fast_path"]:
         parts += ["", "발견 사항이 없는 저위험 변경이라 승인자 1명 확인으로 바로 진행할 수 있습니다."]
     if decision["deny"]:
         parts += ["", "### 차단 사유"] + [f"- {clean(m)}" for m in decision["deny"]]
     if decision["warn"]:
         parts += ["", "### 참고"] + [f"- {clean(m)}" for m in decision["warn"]]
-    parts += ["", f"<sub>정책 버전 {gate.get('policy_version', '?')}. 머지 여부의 최종 결정은 사람이 합니다.</sub>"]
+    parts += ["", f"<sub>정책 버전 {gate.get('policy_version', '?')}, 표준 버전 {gate.get('standards_version') or '?'}. "
+        "머지 여부의 최종 결정은 사람이 합니다.</sub>"]
     return parts
 
 

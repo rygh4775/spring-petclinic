@@ -10,6 +10,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.dont_write_bytecode = True
 
+import provenance  # noqa: E402
 import risk_tier  # noqa: E402
 import sarif_new  # noqa: E402
 
@@ -82,6 +83,43 @@ class RiskTierTest(unittest.TestCase):
 
     def test_empty_change(self):
         self.assertEqual(tier([])["tier"], "T1")
+
+
+class ProvenanceTest(unittest.TestCase):
+    FULL = "Fix\n\nAgent: Claude Code\nAgent-Model: us.anthropic.claude-fable-5-2\nRequested-By: octocat\n"
+
+    def test_human_commit_needs_nothing(self):
+        c = provenance.commit_provenance("a" * 40, "Fix typo\n\nSigned-off-by: Dev <dev@example.com>\n")
+        self.assertFalse(c["agent_authored"])
+        self.assertEqual(c["missing"], [])
+
+    def test_agent_co_author_without_trailers_is_incomplete(self):
+        c = provenance.commit_provenance("a" * 40, "Fix\n\nCo-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>\n")
+        self.assertTrue(c["agent_authored"])
+        self.assertEqual(c["missing"], ["Agent", "Agent-Model", "Requested-By"])
+
+    def test_complete_trailers(self):
+        c = provenance.commit_provenance("a" * 40, self.FULL)
+        self.assertTrue(c["agent_authored"])
+        self.assertEqual(c["missing"], [])
+
+    def test_summary(self):
+        commits = [
+            provenance.commit_provenance("a" * 40, self.FULL),
+            provenance.commit_provenance("b" * 40, "Fix\n\nCo-Authored-By: Codex <codex@example.com>\n"),
+            provenance.commit_provenance("c" * 40, "Human change\n"),
+        ]
+        summary = provenance.summarise(commits)
+        self.assertTrue(summary["agent_authored"])
+        self.assertFalse(summary["complete"])
+        self.assertEqual(summary["agent_commits"], 2)
+        self.assertEqual(summary["incomplete_commits"][0]["sha"], "b" * 10)
+        self.assertEqual(summary["requesters"], ["octocat"])
+
+    def test_no_agent_commits_is_complete(self):
+        summary = provenance.summarise([provenance.commit_provenance("c" * 40, "Human change\n")])
+        self.assertFalse(summary["agent_authored"])
+        self.assertTrue(summary["complete"])
 
 
 def sarif(*findings):

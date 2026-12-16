@@ -1,6 +1,6 @@
 {
   "review": {
-    "version": "1",
+    "version": "2",
     "enforce": true,
     "limits": {
       "T1": {
