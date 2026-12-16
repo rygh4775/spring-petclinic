@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Post the panel's verified findings to the pull request as one comment, updated in place on every run.
+"""Post the policy gate's decision and the panel's verified findings to the pull request as one
+comment, updated in place on every run.
 
-Usage: comment.py --results <dir with verified.sarif and report.json> --repo owner/name --pr <number> [--dry-run]
+Usage: comment.py [--gate gate.json] [--results <dir with verified.sarif and report.json>]
+                  --repo owner/name --pr <number> [--dry-run]
 The GitHub token is read from GITHUB_TOKEN.
 """
 
@@ -14,6 +16,7 @@ import urllib.request
 MARKER = "<!-- gated-review-panel -->"
 API = "https://api.github.com"
 BOT_LOGIN = "github-actions[bot]"
+MAX_BODY = 60000  # GitHub rejects comment bodies over 65536 characters
 
 
 def clean(text):
@@ -55,8 +58,35 @@ def finding_block(result, repo, head):
     return "\n".join(lines)
 
 
-def build_body(report, results, repo, link_sha=None, advisory=True):
-    link_sha = link_sha or report["head"]
+def gate_section(gate):
+    """The policy gate's decision: what blocks, what is noted, and the human review the tier requires."""
+    decision = gate["decision"]
+    blocked = not decision["allow"]
+    verdict = "차단" if blocked else "통과"
+    if blocked and not gate.get("enforce", True):
+        verdict = "차단 사유 있음 (권고 모드라 머지를 막지 않음)"
+    summary = decision["summary"]
+    parts = [
+        f"## 정책 게이트: {verdict}",
+        "",
+        f"위험 티어 **{decision['tier']}** · 변경 {decision['changed_lines']}줄 · 커밋 `{gate['head'][:10]}` · "
+        f"important {summary['important']}건, minor {summary['minor']}건",
+        "",
+        f"필요한 사람 리뷰: {decision['review_depth']} (승인 {decision['required_approvals']}명)",
+    ]
+    if decision["fast_path"]:
+        parts += ["", "발견 사항이 없는 저위험 변경이라 승인자 1명 확인으로 바로 진행할 수 있습니다."]
+    if decision["deny"]:
+        parts += ["", "### 차단 사유"] + [f"- {clean(m)}" for m in decision["deny"]]
+    if decision["warn"]:
+        parts += ["", "### 참고"] + [f"- {clean(m)}" for m in decision["warn"]]
+    parts += ["", f"<sub>정책 버전 {gate.get('policy_version', '?')}. 머지 여부의 최종 결정은 사람이 합니다.</sub>"]
+    return parts
+
+
+def panel_section(report, results, repo):
+    """The panel's verified findings, most severe first."""
+    link_sha = report["head"]
     counts = report["counts"]
 
     def pick(status, severity=None):
@@ -68,21 +98,13 @@ def build_body(report, results, repo, link_sha=None, advisory=True):
         ]
 
     important, minor, human = pick("verified", "important"), pick("verified", "minor"), pick("needs_human")
-    parts = [
-        MARKER,
-        f"## AI 리뷰 패널: important {len(important)}건, minor {len(minor)}건",
-        "",
-        f"위험 티어 **{report.get('tier') or 'n/a'}** · 변경 규모: {report.get('change_size') or '없음'} · "
-        f"커밋 `{link_sha[:10]}`",
-    ]
+    parts = [f"## AI 리뷰 패널: important {len(important)}건, minor {len(minor)}건"]
     if report.get("missing_seats"):
         parts += [
             "",
             f"> **리뷰 미완료:** 다음 좌석이 결과를 내지 못했습니다: {', '.join(report['missing_seats'])}. "
             "해당 영역은 리뷰되지 않았습니다.",
         ]
-    if advisory:
-        parts += ["", "> 권고 모드: 아래 발견 사항은 머지를 막지 않습니다. 어떻게 처리할지는 사람이 결정합니다."]
     for title, group in (("Important", important), ("Minor", minor), ("사람의 판단 필요", human)):
         if group:
             parts += ["", f"### {title}"]
@@ -97,7 +119,36 @@ def build_body(report, results, repo, link_sha=None, advisory=True):
         f"{counts['discarded_unanchored']}건, 중복 묶음 {counts['grouped_duplicates']}건, 판정 모델이 기각 "
         f"{counts['rejected_by_judge']}건.</sub>",
     ]
-    return "\n".join(parts)
+    return parts
+
+
+def build_body(gate=None, report=None, results=(), repo="", failed_commit=None):
+    """One comment for the whole run: the gate decision first, then the panel's findings.
+
+    When the panel did not run for this commit the comment says so, so an earlier revision's
+    findings are never left standing as if they described the current one."""
+    if failed_commit:
+        return "\n".join(
+            [
+                MARKER,
+                "## 정책 게이트: 평가 실패",
+                "",
+                f"커밋 `{failed_commit[:10]}`에 대한 정책 평가가 끝나지 못했습니다. 이 커밋에는 판정이 없으며, "
+                "이전 커밋의 판정은 더 이상 유효하지 않습니다. 워크플로 로그를 확인해 주세요.",
+            ]
+        )
+    parts = [MARKER]
+    if gate:
+        parts += gate_section(gate) + [""]
+    if report:
+        parts += panel_section(report, list(results), repo)
+    else:
+        parts += ["## AI 리뷰 패널", "", "이 커밋에서는 패널이 실행되지 않았습니다 (T1 변경이거나 결정적 게이트 실패)."]
+    body = "\n".join(parts)
+    if len(body) > MAX_BODY:
+        note = "\n\n> 코멘트 길이 제한으로 일부 발견 사항이 생략되었습니다. 전체 목록은 워크플로의 `verified-findings` 아티팩트에 있습니다."
+        body = body[: MAX_BODY - len(note)].rsplit("\n---", 1)[0] + note
+    return body
 
 
 def github(method, url, token, payload=None):
@@ -138,19 +189,26 @@ def upsert_comment(repo, pr, body, token):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--results", required=True)
+    parser.add_argument("--gate", help="gate.json written by policy_gate.py")
+    parser.add_argument("--results", help="Directory with verified.sarif and report.json, if the panel ran")
     parser.add_argument("--repo", required=True)
     parser.add_argument("--pr", required=True)
-    parser.add_argument("--link-sha", help="Commit to link findings to (the pull request head)")
+    parser.add_argument("--failed-commit", help="Report that the gate could not be evaluated for this commit")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
 
-    with open(os.path.join(args.results, "report.json"), encoding="utf-8") as f:
-        report = json.load(f)
-    with open(os.path.join(args.results, "verified.sarif"), encoding="utf-8") as f:
-        results = [r for run in json.load(f)["runs"] for r in run["results"]]
+    gate = report = None
+    results = []
+    if args.gate:
+        with open(args.gate, encoding="utf-8") as f:
+            gate = json.load(f)
+    if args.results and os.path.isfile(os.path.join(args.results, "report.json")):
+        with open(os.path.join(args.results, "report.json"), encoding="utf-8") as f:
+            report = json.load(f)
+        with open(os.path.join(args.results, "verified.sarif"), encoding="utf-8") as f:
+            results = [r for run in json.load(f)["runs"] for r in run["results"]]
 
-    body = build_body(report, results, args.repo, args.link_sha)
+    body = build_body(gate, report, results, args.repo, args.failed_commit)
     if args.dry_run:
         print(body)
         return 0
