@@ -95,3 +95,23 @@ test_findings_never_fast_path if {
 	d.allow
 	not d.fast_path
 }
+
+test_agent_commit_without_provenance_blocks_every_tier if {
+	p := {"provenance": {"agent_authored": true, "complete": false, "incomplete_commits": [{"sha": "abc", "missing": ["Agent-Model"]}]}}
+	t2 := gate.decision with input as object.union(base, p)
+	not t2.allow
+	t1 := gate.decision with input as object.union(base, object.union(p, {"tier": "T1", "panel_ran": false}))
+	not t1.allow
+}
+
+test_agent_commit_with_provenance_is_allowed if {
+	p := {"provenance": {"agent_authored": true, "complete": true, "incomplete_commits": []}}
+	d := gate.decision with input as object.union(base, p)
+	d.allow
+}
+
+test_human_commits_need_no_provenance if {
+	p := {"provenance": {"agent_authored": false, "complete": true, "incomplete_commits": []}}
+	d := gate.decision with input as object.union(base, p)
+	d.allow
+}

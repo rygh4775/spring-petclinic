@@ -15,6 +15,17 @@ def load_config():
         return json.load(f)
 
 
+def load_standards():
+    """Return (version, text) of the review standards that ship with the pipeline."""
+    directory = PANEL_DIR.parent / "standards"
+    version_file = directory / "VERSION"
+    if not version_file.is_file():
+        return "", ""
+    documents = [p for p in sorted(directory.glob("*.md")) if p.name != "README.md"]
+    text = "\n\n".join(p.read_text(encoding="utf-8").strip() for p in documents)
+    return version_file.read_text(encoding="utf-8").strip(), text
+
+
 def git(repo, *args):
     return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout
 

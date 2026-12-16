@@ -16,6 +16,8 @@ import os
 import subprocess
 import sys
 
+import provenance
+
 
 def git(repo, *args):
     return subprocess.run(["git", "-C", repo, *args], check=True, capture_output=True, text=True).stdout
@@ -59,6 +61,15 @@ def load_findings(verified_dir):
     return True, findings, report.get("missing_seats", [])
 
 
+def standards_version(policy_dir):
+    """Version of the standards that ship next to the policy (.review/standards/VERSION)."""
+    path = os.path.join(policy_dir, "..", "standards", "VERSION")
+    if not os.path.isfile(path):
+        return ""
+    with open(path, encoding="utf-8") as f:
+        return f.read().strip()
+
+
 def build_input(args):
     # Without a tier there is nothing to scale the policy by; the policy denies an unknown tier.
     tier = {"tier": "UNKNOWN"}
@@ -75,6 +86,7 @@ def build_input(args):
         "panel_ran": panel_ran,
         "missing_seats": missing_seats,
         "change": change_size(args.repo, args.base, args.head),
+        "provenance": provenance.read(args.repo, args.base, args.head),
         "findings": findings,
     }
 
@@ -97,6 +109,8 @@ def evaluate(args):
         "decision": review["gate"]["decision"],
         "enforce": review.get("enforce", True),
         "policy_version": review.get("version", ""),
+        "standards_version": standards_version(args.policy),
+        "provenance": policy_input["provenance"],
         "base": args.base,
         "head": args.head,
     }

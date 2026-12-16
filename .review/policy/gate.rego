@@ -70,6 +70,17 @@ deny contains msg if {
 	msg := sprintf("결과를 내지 못한 패널 좌석이 있습니다: %v", [concat(", ", input.missing_seats)])
 }
 
+# Evidence every tier requires: a commit written by an agent says which agent and model wrote
+# it and who asked for it.
+deny contains msg if {
+	input.provenance.agent_authored
+	not input.provenance.complete
+	msg := sprintf(
+		"에이전트가 작성한 커밋 %d개에 provenance 트레일러(Agent, Agent-Model, Requested-By)가 빠져 있습니다",
+		[count(input.provenance.incomplete_commits)],
+	)
+}
+
 # --- warn: shown to the reviewer, never blocks ---------------------------------------------
 
 warn contains msg if {

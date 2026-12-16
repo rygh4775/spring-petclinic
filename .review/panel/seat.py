@@ -71,6 +71,12 @@ def main():
         + "\n"
         + (common.PANEL_DIR / seat["prompt"]).read_text(encoding="utf-8")
     )
+    standards_version, standards = common.load_standards()
+    if standards:
+        system_prompt += (
+            f"\n\nThe team's review standards (version {standards_version}) follow. Judge the change against "
+            "them, and name the standard a finding violates in its explanation.\n\n" + standards
+        )
     prompt = build_prompt(args.repo, args.base, args.head, config["max_diff_chars"])
 
     from strands import Agent
@@ -100,7 +106,13 @@ def main():
         common.sarif_document(
             f"review-panel/{args.seat}",
             results,
-            {"seat": args.seat, "model": model_id, "author_family": avoid, "usage": dict(usage)},
+            {
+                "seat": args.seat,
+                "model": model_id,
+                "author_family": avoid,
+                "standards_version": standards_version,
+                "usage": dict(usage),
+            },
         ),
     )
     print(f"{len(results)} finding(s) written to {args.output}; usage={dict(usage)}")
