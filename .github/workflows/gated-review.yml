@@ -37,7 +37,15 @@ jobs:
           fetch-depth: 0
       - name: Resolve base and trusted scripts
         id: refs
-        run: bash .review/scripts/resolve_refs.sh
+        run: |
+          # Pipeline scripts come from the base branch whenever it has them, so a pull request
+          # cannot replace the code that judges it. HEAD is the merge commit; HEAD^1 is the base.
+          git worktree add --detach "$RUNNER_TEMP/base" HEAD^1 >/dev/null
+          if [ -f "$RUNNER_TEMP/base/.review/scripts/resolve_refs.sh" ]; then
+            bash "$RUNNER_TEMP/base/.review/scripts/resolve_refs.sh"
+          else
+            bash .review/scripts/resolve_refs.sh
+          fi
       - name: Test pipeline scripts
         run: python3 "$REVIEW_SCRIPTS/test_scripts.py"
       - name: Assign risk tier
@@ -70,7 +78,15 @@ jobs:
           distribution: 'corretto'
           cache: maven
       - name: Resolve base and trusted scripts
-        run: bash .review/scripts/resolve_refs.sh
+        run: |
+          # Pipeline scripts come from the base branch whenever it has them, so a pull request
+          # cannot replace the code that judges it. HEAD is the merge commit; HEAD^1 is the base.
+          git worktree add --detach "$RUNNER_TEMP/base" HEAD^1 >/dev/null
+          if [ -f "$RUNNER_TEMP/base/.review/scripts/resolve_refs.sh" ]; then
+            bash "$RUNNER_TEMP/base/.review/scripts/resolve_refs.sh"
+          else
+            bash .review/scripts/resolve_refs.sh
+          fi
       - name: Install scanners
         run: |
           bash "$REVIEW_SCRIPTS/install_tools.sh" "$RUNNER_TEMP/bin"
@@ -80,9 +96,10 @@ jobs:
       # Gates run cheapest and most severe first; the first failure stops the job.
       - name: 'Gate 1: secrets (gitleaks)'
         run: |
-          gitleaks git --no-banner --redact --log-opts="$BASE_SHA..$HEAD_SHA" \
+          # The ignore list is read from the base branch, never from the pull request.
+          gitleaks git --no-banner --redact --log-opts="$BASE_SHA..$HEAD_SHA" --gitleaks-ignore-path "$BASE_DIR" \
             --report-format sarif --report-path "$RUNNER_TEMP/findings/gitleaks-commits.sarif"
-          gitleaks dir . --no-banner --redact \
+          gitleaks dir . --no-banner --redact --gitleaks-ignore-path "$BASE_DIR" \
             --report-format sarif --report-path "$RUNNER_TEMP/findings/gitleaks-tree.sarif"
       - name: 'Gate 2: SAST (semgrep, findings introduced by this change)'
         run: |
@@ -132,7 +149,15 @@ jobs:
         with:
           fetch-depth: 0
       - name: Resolve base and trusted scripts
-        run: bash .review/scripts/resolve_refs.sh
+        run: |
+          # Pipeline scripts come from the base branch whenever it has them, so a pull request
+          # cannot replace the code that judges it. HEAD is the merge commit; HEAD^1 is the base.
+          git worktree add --detach "$RUNNER_TEMP/base" HEAD^1 >/dev/null
+          if [ -f "$RUNNER_TEMP/base/.review/scripts/resolve_refs.sh" ]; then
+            bash "$RUNNER_TEMP/base/.review/scripts/resolve_refs.sh"
+          else
+            bash .review/scripts/resolve_refs.sh
+          fi
       - name: Set up panel environment
         run: bash "$REVIEW_SCRIPTS/setup_panel.sh"
       - name: Run seat
@@ -149,7 +174,10 @@ jobs:
   # Verifies the seats' findings (deterministic anchor check, then a bounded judgment) and posts
   # the verified set to the pull request. Advisory: it reports, it does not block.
   verify-findings:
-    needs: [ risk-tier, review-panel ]
+    needs: [ risk-tier, deterministic-gates, review-panel ]
+    # Runs even when a seat failed, so the seats that did report are still verified and the
+    # missing ones are called out instead of being read as a clean review.
+    if: ${{ !cancelled() && needs.deterministic-gates.result == 'success' && needs.risk-tier.outputs.tier != 'T1' }}
     permissions:
       contents: read
       pull-requests: write
@@ -160,7 +188,15 @@ jobs:
         with:
           fetch-depth: 0
       - name: Resolve base and trusted scripts
-        run: bash .review/scripts/resolve_refs.sh
+        run: |
+          # Pipeline scripts come from the base branch whenever it has them, so a pull request
+          # cannot replace the code that judges it. HEAD is the merge commit; HEAD^1 is the base.
+          git worktree add --detach "$RUNNER_TEMP/base" HEAD^1 >/dev/null
+          if [ -f "$RUNNER_TEMP/base/.review/scripts/resolve_refs.sh" ]; then
+            bash "$RUNNER_TEMP/base/.review/scripts/resolve_refs.sh"
+          else
+            bash .review/scripts/resolve_refs.sh
+          fi
       - name: Set up panel environment
         run: bash "$REVIEW_SCRIPTS/setup_panel.sh"
       - uses: actions/download-artifact@v8.0.2
@@ -173,15 +209,21 @@ jobs:
           TIER: ${{ needs.risk-tier.outputs.tier }}
         run: |
           "$PANEL_PYTHON" "$REVIEW_DIR/panel/verify.py" --repo "$PWD" --base "$BASE_SHA" --head "$HEAD_SHA" \
-            --findings "$RUNNER_TEMP/panel" --output "$RUNNER_TEMP/verified" --tier "$TIER"
+            --findings "$RUNNER_TEMP/panel" --output "$RUNNER_TEMP/verified" --tier "$TIER" \
+            --expected-seats correctness,security,operations
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: verified-findings
+          path: ${{ runner.temp }}/verified
+          if-no-files-found: ignore
       - name: Post findings to the pull request
         env:
           GITHUB_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           "$PANEL_PYTHON" "$REVIEW_DIR/panel/comment.py" --results "$RUNNER_TEMP/verified" \
-            --repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER" --link-sha "$PR_HEAD_SHA"
+            --repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER"
       # The findings store. Set the FINDINGS_BUCKET repository variable to enable it.
       - name: Store findings in Amazon S3
         if: vars.FINDINGS_BUCKET != ''
@@ -191,7 +233,3 @@ jobs:
         run: |
           aws s3 cp --recursive "$RUNNER_TEMP/verified" "s3://$FINDINGS_BUCKET/findings/$PR_HEAD_SHA/"
           aws s3 cp --recursive "$RUNNER_TEMP/panel" "s3://$FINDINGS_BUCKET/findings/$PR_HEAD_SHA/seats/"
-      - uses: actions/upload-artifact@v7.0.2
-        with:
-          name: verified-findings
-          path: ${{ runner.temp }}/verified

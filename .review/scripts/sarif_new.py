@@ -2,7 +2,8 @@
 """Report the findings a change introduced: those in the head SARIF that are not in the base SARIF.
 
 Findings are matched on (rule, file, message) and counted, not on line numbers,
-so a finding that merely moved is still treated as pre-existing.
+so a finding that merely moved is still treated as pre-existing. The trade-off: a change that
+removes one finding and adds another with the same rule, file and message is not reported.
 
 Usage: sarif_new.py <base.sarif> <head.sarif> [--output new.sarif]
 Exit status is 1 when the change introduced at least one finding.

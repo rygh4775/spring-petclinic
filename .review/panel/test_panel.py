@@ -54,9 +54,18 @@ class PanelTest(unittest.TestCase):
         self.assertTrue(verify.anchor(self.reader, result(quote="  return   p - 1;  "))[0])
 
     def test_nearby_quote_is_re_anchored(self):
-        r = result(start=5)
+        r = result(start=5, end=900)
         self.assertTrue(verify.anchor(self.reader, r)[0])
-        self.assertEqual(r["locations"][0]["physicalLocation"]["region"]["startLine"], 3)
+        region = r["locations"][0]["physicalLocation"]["region"]
+        self.assertEqual((region["startLine"], region["endLine"]), (3, 3))
+
+    def test_quote_spanning_a_blank_line_is_anchored(self):
+        with open(os.path.join(self.tmp.name, "src", "B.java"), "w", encoding="utf-8") as f:
+            f.write("int a;\n\nint b;\nint c;\n")
+        r = result(path="src/B.java", start=1, quote="int a;\n\nint b;")
+        self.assertTrue(verify.anchor(self.reader, r)[0])
+        region = r["locations"][0]["physicalLocation"]["region"]
+        self.assertEqual((region["startLine"], region["endLine"]), (1, 3))
 
     def test_made_up_quote_is_discarded(self):
         self.assertFalse(verify.anchor(self.reader, result(quote="int madeUp = 42;"))[0])
@@ -84,14 +93,27 @@ class PanelTest(unittest.TestCase):
         self.assertIn(f"{FILE}:3:", self.reader.search(r"p - 1"))
 
     # Duplicates and routing
-    def test_overlapping_findings_merge_and_keep_the_important_one(self):
-        merged = verify.merge_duplicates([result(seat="operations", severity="minor"), result(seat="security")])
-        self.assertEqual(len(merged), 1)
-        self.assertEqual(merged[0]["properties"]["seat"], "security")
-        self.assertEqual(merged[0]["properties"]["also_reported_by"][0]["seat"], "operations")
+    def judged(self, status="verified", **kwargs):
+        r = result(**kwargs)
+        r["properties"]["verification"] = {"status": status}
+        return r
+
+    def test_overlapping_findings_from_different_seats_are_grouped(self):
+        grouped = verify.group_reports([self.judged(seat="operations", severity="minor"), self.judged(seat="security")])
+        self.assertEqual(len(grouped), 1)
+        self.assertEqual(grouped[0]["properties"]["seat"], "security")
+        self.assertEqual(grouped[0]["properties"]["also_reported_by"][0]["seat"], "operations")
+
+    def test_findings_from_the_same_seat_stay_separate(self):
+        self.assertEqual(len(verify.group_reports([self.judged(), self.judged()])), 2)
+
+    def test_findings_with_different_status_stay_separate(self):
+        grouped = verify.group_reports([self.judged(seat="security"), self.judged("needs_human", seat="operations")])
+        self.assertEqual(len(grouped), 2)
 
     def test_findings_on_different_lines_stay_separate(self):
-        self.assertEqual(len(verify.merge_duplicates([result(start=2, quote="int page(int p) {"), result()])), 2)
+        other = self.judged(start=2, quote="int page(int p) {", seat="security")
+        self.assertEqual(len(verify.group_reports([other, self.judged()])), 2)
 
     def test_routing_thresholds(self):
         t = {"valid_threshold": 0.7, "invalid_threshold": 0.7}
@@ -121,6 +143,10 @@ class PanelTest(unittest.TestCase):
     def test_comment_neutralises_mentions_and_markup(self):
         self.assertNotIn("@octocat", comment.clean("ping @octocat <img>"))
         self.assertNotIn("<img>", comment.clean("ping @octocat <img>"))
+        cleaned = comment.clean("see [here](https://evil.example/x) or www.evil.example")
+        self.assertNotIn("[here](", cleaned)
+        self.assertNotIn("https://", cleaned)
+        self.assertNotIn("www.evil", cleaned)
 
     def test_comment_summary_counts(self):
         r = result()
@@ -130,7 +156,7 @@ class PanelTest(unittest.TestCase):
             "tier": "T2",
             "change_size": "1 file changed",
             "seats": [],
-            "counts": {"reported": 1, "discarded_unanchored": 0, "merged_duplicates": 0, "rejected_by_judge": 0},
+            "counts": {"reported": 1, "discarded_unanchored": 0, "grouped_duplicates": 0, "rejected_by_judge": 0},
         }
         body = comment.build_body(report, [r], "o/r")
         self.assertIn("1 important, 0 minor", body)

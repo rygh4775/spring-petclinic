@@ -17,7 +17,7 @@ base_sha="$(git rev-parse HEAD^1)"
 head_sha="$(git rev-parse HEAD)"
 base_dir="${RUNNER_TEMP:?}/base"
 
-git worktree add --detach --force "$base_dir" "$base_sha" >/dev/null
+[ -d "$base_dir" ] || git worktree add --detach --force "$base_dir" "$base_sha" >/dev/null
 
 if [ -f "$base_dir/.review/scripts/risk_tier.py" ]; then
   scripts="$base_dir/.review/scripts"

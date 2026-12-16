@@ -13,11 +13,22 @@ import urllib.request
 
 MARKER = "<!-- gated-review-panel -->"
 API = "https://api.github.com"
+BOT_LOGIN = "github-actions[bot]"
 
 
 def clean(text):
-    """Model-written text is untrusted: stop it from mentioning users or breaking out of the layout."""
-    return " ".join(str(text).replace("@", "@\u200b").replace("<", "&lt;").split())
+    """Model-written text is untrusted: it must not mention users, create links or inject markup."""
+    text = " ".join(str(text).split())
+    for old, new in (
+        ("@", "@\u200b"),
+        ("<", "&lt;"),
+        ("[", "\\["),
+        ("]", "\\]"),
+        ("://", ":\u200b//"),
+        ("www.", "www\u200b."),
+    ):
+        text = text.replace(old, new)
+    return text
 
 
 def finding_block(result, repo, head):
@@ -64,6 +75,12 @@ def build_body(report, results, repo, link_sha=None, advisory=True):
         f"Risk tier **{report.get('tier') or 'n/a'}** · {report.get('change_size') or 'no changes'} · "
         f"commit `{link_sha[:10]}`",
     ]
+    if report.get("missing_seats"):
+        parts += [
+            "",
+            f"> **Incomplete review:** these seats did not report: {', '.join(report['missing_seats'])}. "
+            "Their focus areas were not reviewed.",
+        ]
     if advisory:
         parts += ["", "> Advisory: these findings do not block merging. A person decides what to do with them."]
     for title, group in (("Important", important), ("Minor", minor), ("Needs a human decision", human)):
@@ -71,13 +88,13 @@ def build_body(report, results, repo, link_sha=None, advisory=True):
             parts += ["", f"### {title}"]
             for result in group:
                 parts += ["", finding_block(result, repo, link_sha), "", "---"]
-    if not (important or minor or human):
+    if not (important or minor or human) and not report.get("missing_seats"):
         parts += ["", "The panel reported no verified findings. That means it found nothing, not that nothing is there."]
     seats = ", ".join(f"{s.get('seat')} ({s.get('model')})" for s in report.get("seats", []))
     parts += [
         "",
         f"<sub>Seats: {seats or 'none'}. Reported {counts['reported']}, discarded as unanchored "
-        f"{counts['discarded_unanchored']}, merged duplicates {counts['merged_duplicates']}, rejected by the "
+        f"{counts['discarded_unanchored']}, grouped duplicates {counts['grouped_duplicates']}, rejected by the "
         f"judge {counts['rejected_by_judge']}.</sub>",
     ]
     return "\n".join(parts)
@@ -99,9 +116,21 @@ def github(method, url, token, payload=None):
         return json.load(response)
 
 
+def own_comment(repo, pr, token):
+    """The comment this pipeline posted earlier, if any: written by the Actions bot and starting with the marker."""
+    page = 1
+    while True:
+        comments = github("GET", f"{API}/repos/{repo}/issues/{pr}/comments?per_page=100&page={page}", token)
+        for c in comments:
+            if c.get("user", {}).get("login") == BOT_LOGIN and (c.get("body") or "").startswith(MARKER):
+                return c
+        if len(comments) < 100:
+            return None
+        page += 1
+
+
 def upsert_comment(repo, pr, body, token):
-    comments = github("GET", f"{API}/repos/{repo}/issues/{pr}/comments?per_page=100", token)
-    existing = next((c for c in comments if MARKER in (c.get("body") or "")), None)
+    existing = own_comment(repo, pr, token)
     if existing:
         return github("PATCH", f"{API}/repos/{repo}/issues/comments/{existing['id']}", token, {"body": body})
     return github("POST", f"{API}/repos/{repo}/issues/{pr}/comments", token, {"body": body})

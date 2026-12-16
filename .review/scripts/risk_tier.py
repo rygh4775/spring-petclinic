@@ -38,21 +38,17 @@ def load_rules(base, rules_file=None):
 
 def changed_files(base, head):
     """Return [(status, path)] with renames reported as a delete plus an add."""
-    out = git("diff", "--name-status", "--no-renames", base, head)
-    files = []
-    for line in out.splitlines():
-        status, path = line.split("\t", 1)
-        files.append((status[0], path))
-    return files
+    fields = git("diff", "--name-status", "--no-renames", "-z", base, head).split("\0")
+    return [(fields[i][0], fields[i + 1]) for i in range(0, len(fields) - 1, 2)]
 
 
 def added_lines(base, head):
     """Return [(path, text)] for every line the change adds."""
-    out = git("diff", "--no-renames", "--unified=0", base, head)
+    out = git("-c", "core.quotePath=false", "diff", "--no-renames", "--unified=0", base, head)
     path, lines = None, []
     for line in out.splitlines():
         if line.startswith("+++ "):
-            path = line[6:] if line.startswith("+++ b/") else None
+            path = line[6:].rstrip("\t") if line.startswith("+++ b/") else None
         elif line.startswith("+") and not line.startswith("+++") and path:
             lines.append((path, line[1:]))
     return lines

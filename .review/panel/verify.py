@@ -25,11 +25,13 @@ ANCHOR_WINDOW = 3  # lines a quote may be away from the cited start line and sti
 
 
 def normalise(text):
-    return [" ".join(line.split()) for line in text.splitlines() if line.strip()]
+    return " ".join(text.split())
 
 
 def anchor(reader, result):
-    """Deterministic check. Returns (ok, reason) and re-anchors the region onto the matched lines."""
+    """Deterministic check. Returns (ok, reason) and sets the region to the lines the quote matched.
+
+    Blank lines are ignored on both sides, so a quote matches whether or not it kept them."""
     location = result["locations"][0]["physicalLocation"]
     path = location["artifactLocation"]["uri"]
     region = location["region"]
@@ -39,21 +41,26 @@ def anchor(reader, result):
         return False, str(e)
     if not file.is_file():
         return False, "cited file does not exist"
-    lines = [" ".join(line.split()) for line in reader.lines(path)]
+    all_lines = reader.lines(path)
     start = region.get("startLine", 0)
-    if not 1 <= start <= len(lines):
-        return False, f"cited line {start} is outside the file (1-{len(lines)})"
-    quote = normalise(result["properties"].get("quoted_code", ""))
+    if not 1 <= start <= len(all_lines):
+        return False, f"cited line {start} is outside the file (1-{len(all_lines)})"
+    source = [(number, normalise(line)) for number, line in enumerate(all_lines, 1) if line.strip()]
+    quote = [normalise(line) for line in result["properties"].get("quoted_code", "").splitlines() if line.strip()]
     if not quote:
         return False, "no quoted code"
-    matches = [i + 1 for i in range(len(lines) - len(quote) + 1) if lines[i : i + len(quote)] == quote]
-    near = [m for m in matches if abs(m - start) <= ANCHOR_WINDOW]
+    texts = [text for _, text in source]
+    spans = [
+        (source[i][0], source[i + len(quote) - 1][0])
+        for i in range(len(source) - len(quote) + 1)
+        if texts[i : i + len(quote)] == quote
+    ]
+    near = [span for span in spans if abs(span[0] - start) <= ANCHOR_WINDOW]
     if not near:
-        where = f"found at line(s) {matches[:5]}, not near the cited line" if matches else "not found in the file"
+        found = [span[0] for span in spans[:5]]
+        where = f"found at line(s) {found}, not near the cited line" if spans else "not found in the file"
         return False, f"quoted code {where}"
-    matched = min(near, key=lambda m: abs(m - start))
-    region["startLine"] = matched
-    region["endLine"] = max(region.get("endLine", matched), matched + len(quote) - 1)
+    region["startLine"], region["endLine"] = min(near, key=lambda span: abs(span[0] - start))
     return True, "anchored"
 
 
@@ -65,19 +72,29 @@ def overlaps(a, b):
     return ra["startLine"] <= rb["endLine"] and rb["startLine"] <= ra["endLine"]
 
 
-def merge_duplicates(results):
-    """Findings from different seats on overlapping lines are one finding reported by several seats."""
-    merged = []
+def group_reports(results):
+    """Group findings for display, after each one has been judged on its own.
+
+    Findings from different seats, with the same verification status, on overlapping lines are
+    shown as one entry that lists the other seats' titles. Nothing is dropped unjudged."""
+    grouped = []
     for result in sorted(results, key=lambda r: r["level"] != "error"):
-        for kept in merged:
-            if overlaps(kept, result):
-                kept["properties"].setdefault("also_reported_by", []).append(
-                    {"seat": result["properties"]["seat"], "title": result["message"]["text"]}
+        props = result["properties"]
+        for kept in grouped:
+            kept_props = kept["properties"]
+            seats = {kept_props["seat"]} | {o["seat"] for o in kept_props.get("also_reported_by", [])}
+            if (
+                overlaps(kept, result)
+                and props["seat"] not in seats
+                and props["verification"]["status"] == kept_props["verification"]["status"]
+            ):
+                kept_props.setdefault("also_reported_by", []).append(
+                    {"seat": props["seat"], "title": result["message"]["text"], "severity": props["severity"]}
                 )
                 break
         else:
-            merged.append(result)
-    return merged
+            grouped.append(result)
+    return grouped
 
 
 class Verdict(BaseModel):
@@ -138,6 +155,7 @@ def main():
     parser.add_argument("--findings", required=True, help="Directory holding one SARIF file per seat")
     parser.add_argument("--output", required=True, help="Directory for verified.sarif and report.json")
     parser.add_argument("--tier", default="")
+    parser.add_argument("--expected-seats", default="", help="Comma-separated seats that should have reported")
     parser.add_argument("--skip-judge", action="store_true", help="Run only the deterministic stage")
     args = parser.parse_args()
 
@@ -159,10 +177,11 @@ def main():
         else:
             result["properties"]["verification"] = {"status": "discarded", "reason": reason}
             discarded.append(result)
-    candidates = merge_duplicates(anchored)
+    reported_seats = {s.get("seat") for s in seats}
+    missing_seats = [s for s in args.expected_seats.split(",") if s and s not in reported_seats]
 
-    kept, rejected = [], []
-    for result in candidates:
+    judged, rejected = [], []
+    for result in anchored:
         if args.skip_judge:
             verification = {"status": "needs_human", "reason": "judge skipped"}
         else:
@@ -174,7 +193,8 @@ def main():
             except Exception as e:  # a judge failure must not drop the finding
                 verification = {"status": "needs_human", "reason": f"judge failed: {type(e).__name__}"}
         result["properties"]["verification"] = verification
-        (rejected if verification["status"] == "rejected" else kept).append(result)
+        (rejected if verification["status"] == "rejected" else judged).append(result)
+    kept = group_reports(judged)
 
     def count(status, severity):
         return sum(
@@ -190,10 +210,11 @@ def main():
         "tier": args.tier,
         "change_size": stat,
         "seats": seats,
+        "missing_seats": missing_seats,
         "counts": {
             "reported": len(raw),
             "discarded_unanchored": len(discarded),
-            "merged_duplicates": len(anchored) - len(candidates),
+            "grouped_duplicates": len(judged) - len(kept),
             "rejected_by_judge": len(rejected),
             "verified_important": count("verified", "important"),
             "verified_minor": count("verified", "minor"),

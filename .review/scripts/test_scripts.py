@@ -76,6 +76,10 @@ class RiskTierTest(unittest.TestCase):
         result = tier([("M", ".review/tiers.json")], [(".review/tiers.json", '"@Disabled|@SuppressWarnings"')])
         self.assertEqual(result["escalations"], [])
 
+    def test_scanner_configuration_is_t3(self):
+        for path in [".gitleaks.toml", ".gitleaksignore", ".semgrepignore", ".trivyignore", ".trivyignore.yaml"]:
+            self.assertEqual(tier([("A", path)])["tier"], "T3", path)
+
     def test_empty_change(self):
         self.assertEqual(tier([])["tier"], "T1")
 
