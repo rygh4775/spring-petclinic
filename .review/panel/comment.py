@@ -122,11 +122,21 @@ def panel_section(report, results, repo):
     return parts
 
 
-def build_body(gate=None, report=None, results=(), repo=""):
+def build_body(gate=None, report=None, results=(), repo="", failed_commit=None):
     """One comment for the whole run: the gate decision first, then the panel's findings.
 
     When the panel did not run for this commit the comment says so, so an earlier revision's
     findings are never left standing as if they described the current one."""
+    if failed_commit:
+        return "\n".join(
+            [
+                MARKER,
+                "## 정책 게이트: 평가 실패",
+                "",
+                f"커밋 `{failed_commit[:10]}`에 대한 정책 평가가 끝나지 못했습니다. 이 커밋에는 판정이 없으며, "
+                "이전 커밋의 판정은 더 이상 유효하지 않습니다. 워크플로 로그를 확인해 주세요.",
+            ]
+        )
     parts = [MARKER]
     if gate:
         parts += gate_section(gate) + [""]
@@ -183,6 +193,7 @@ def main():
     parser.add_argument("--results", help="Directory with verified.sarif and report.json, if the panel ran")
     parser.add_argument("--repo", required=True)
     parser.add_argument("--pr", required=True)
+    parser.add_argument("--failed-commit", help="Report that the gate could not be evaluated for this commit")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
 
@@ -197,7 +208,7 @@ def main():
         with open(os.path.join(args.results, "verified.sarif"), encoding="utf-8") as f:
             results = [r for run in json.load(f)["runs"] for r in run["results"]]
 
-    body = build_body(gate, report, results, args.repo)
+    body = build_body(gate, report, results, args.repo, args.failed_commit)
     if args.dry_run:
         print(body)
         return 0

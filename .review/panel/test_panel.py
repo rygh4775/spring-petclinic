@@ -187,6 +187,11 @@ class PanelTest(unittest.TestCase):
     def test_advisory_gate_says_it_does_not_block(self):
         self.assertIn("머지를 막지 않음", comment.build_body(self.gate(False, enforce=False)))
 
+    def test_failed_evaluation_replaces_any_earlier_decision(self):
+        body = comment.build_body(self.gate(True), failed_commit="c" * 40)
+        self.assertIn("평가 실패", body)
+        self.assertNotIn("통과", body)
+
     def test_oversized_comment_is_truncated(self):
         r = result()
         r["properties"]["verification"] = {"status": "verified", "verdict": "valid", "confidence": 0.9, "reason": "r"}

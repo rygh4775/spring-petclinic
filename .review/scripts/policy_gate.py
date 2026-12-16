@@ -23,7 +23,8 @@ def git(repo, *args):
 
 def change_size(repo, base, head):
     added = deleted = files = 0
-    for line in git(repo, "diff", "--numstat", "--no-renames", base, head).splitlines():
+    # --text: count every file as text, so a change cannot hide lines by marking files binary.
+    for line in git(repo, "diff", "--numstat", "--no-renames", "--text", base, head).splitlines():
         a, d, _ = line.split("\t", 2)
         files += 1
         added += int(a) if a.isdigit() else 0  # binary files report "-"
@@ -59,8 +60,11 @@ def load_findings(verified_dir):
 
 
 def build_input(args):
-    with open(args.tier_file, encoding="utf-8") as f:
-        tier = json.load(f)
+    # Without a tier there is nothing to scale the policy by; the policy denies an unknown tier.
+    tier = {"tier": "UNKNOWN"}
+    if os.path.isfile(args.tier_file):
+        with open(args.tier_file, encoding="utf-8") as f:
+            tier = json.load(f)
     panel_ran, findings, missing_seats = load_findings(args.verified)
     return {
         "tier": tier["tier"],

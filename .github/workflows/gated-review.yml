@@ -233,7 +233,9 @@ jobs:
   # It runs whatever happened upstream, so the comment always describes the current commit.
   policy-gate:
     needs: [ risk-tier, deterministic-gates, verify-findings ]
-    if: ${{ !cancelled() && needs.risk-tier.result == 'success' }}
+    # Not conditional on the tier job: if that fails, the gate must fail too, not be skipped,
+    # because a skipped job satisfies a required status check.
+    if: ${{ !cancelled() && github.event.pull_request.head.repo.full_name == github.repository }}
     permissions:
       contents: read
       pull-requests: write
@@ -264,6 +266,8 @@ jobs:
           fi
           echo "GATE_ROOT=$gate_root" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v8.0.2
+        # Absent when the tier job failed; the policy then denies the unknown tier.
+        continue-on-error: true
         with:
           name: risk-tier
           path: ${{ runner.temp }}/tier
@@ -278,6 +282,7 @@ jobs:
           bash "$GATE_ROOT/scripts/install_opa.sh" "$RUNNER_TEMP/bin" "$GATE_ROOT/policy"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: Evaluate policy
+        id: evaluate
         env:
           GATES_RESULT: ${{ needs.deterministic-gates.result }}
         run: |
@@ -291,12 +296,24 @@ jobs:
           path: ${{ runner.temp }}/gate
           if-no-files-found: ignore
       - name: Report the decision on the pull request
+        id: report
         env:
           GITHUB_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           python3 "$GATE_ROOT/panel/comment.py" --gate "$RUNNER_TEMP/gate/gate.json" \
             --results "$RUNNER_TEMP/verified" --repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER"
+      # If the decision could not be produced or posted, say so on the pull request, so an
+      # earlier commit's decision is not left standing as the current one.
+      - name: Report that the gate could not be evaluated
+        if: ${{ failure() && steps.report.outcome != 'success' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 "${GATE_ROOT:-$PWD/.review}/panel/comment.py" --failed-commit "$PR_HEAD_SHA" \
+            --repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER"
       - name: Store the decision in Amazon S3
         if: vars.FINDINGS_BUCKET != ''
         env:
