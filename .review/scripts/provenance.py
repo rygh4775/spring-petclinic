@@ -69,8 +69,16 @@ def read(repo, base, head):
     def git(*args):
         return subprocess.run(["git", "-C", repo, *args], check=True, capture_output=True, text=True).stdout
 
-    shas = git("log", "--no-merges", "--format=%H", f"{base}..{head}").split()
-    return summarise([commit_provenance(sha, git("log", "-1", "--format=%B", sha)) for sha in shas])
+    shas = git("log", "--format=%H", f"{base}..{head}").split()
+    # A pull request job checks out a synthetic merge of the branch into the base; that commit is
+    # not part of the change. Merge commits made on the branch itself are, and are checked.
+    parents = git("log", "-1", "--format=%P", head).split()
+    if len(parents) == 2 and parents[0] == git("rev-parse", base).strip():
+        shas = [sha for sha in shas if sha != git("rev-parse", head).strip()]
+    # Only the trailer block counts, so a trailer quoted in the body of a message is not provenance.
+    return summarise(
+        [commit_provenance(sha, git("log", "-1", "--format=%(trailers:only,unfold)", sha)) for sha in shas]
+    )
 
 
 def main():
