@@ -159,7 +159,7 @@ class PanelTest(unittest.TestCase):
             "counts": {"reported": 1, "discarded_unanchored": 0, "grouped_duplicates": 0, "rejected_by_judge": 0},
         }
         body = comment.build_body(report, [r], "o/r")
-        self.assertIn("1 important, 0 minor", body)
+        self.assertIn("important 1건, minor 0건", body)
         self.assertIn(f"https://github.com/o/r/blob/{'a' * 40}/{FILE}#L3", body)
 
 

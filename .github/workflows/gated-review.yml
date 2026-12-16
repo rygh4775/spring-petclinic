@@ -55,7 +55,7 @@ jobs:
           tier="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tier"])' "$RUNNER_TEMP/tier.json")"
           echo "tier=$tier" >> "$GITHUB_OUTPUT"
           {
-            echo "## Risk tier: $tier"
+            echo "## 위험 티어: $tier"
             python3 -c 'import json,sys; [print("- " + r) for r in json.load(open(sys.argv[1]))["reasons"]]' "$RUNNER_TEMP/tier.json"
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7.0.2

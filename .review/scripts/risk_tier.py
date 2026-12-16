@@ -65,22 +65,22 @@ def classify(files, added, rules):
     t3_hits = [p for p in paths if matches(p, rules["t3_paths"])]
     if not paths:
         base_tier = 0
-        reasons.append("No files changed")
+        reasons.append("변경된 파일 없음")
     elif t3_hits:
         base_tier = 2
-        reasons.append("Touches critical paths: " + ", ".join(sorted(t3_hits)[:10]))
+        reasons.append("중요 경로 변경: " + ", ".join(sorted(t3_hits)[:10]))
     elif all(matches(p, rules["t1_paths"]) for p in paths):
         base_tier = 0
-        reasons.append("Only documentation or repository metadata changed")
+        reasons.append("문서 또는 저장소 메타데이터만 변경")
     else:
         base_tier = 1
-        reasons.append("Standard change")
+        reasons.append("일반 변경")
 
     escalations = []
     deleted_tests = [p for s, p in files if s == "D" and matches(p, rules.get("test_paths", []))]
     if deleted_tests:
         escalations.append(
-            {"id": "test-removed", "description": "Test file removed", "evidence": sorted(deleted_tests)[:10]}
+            {"id": "test-removed", "description": "테스트 파일 삭제", "evidence": sorted(deleted_tests)[:10]}
         )
     for rule in rules.get("escalations", []):
         # The rules file quotes these patterns as data; it is already T3 by path.
@@ -91,7 +91,7 @@ def classify(files, added, rules):
 
     tier = min(base_tier + len(escalations), 2)
     for e in escalations:
-        reasons.append(f"Escalation: {e['description']} ({', '.join(e['evidence'])})")
+        reasons.append(f"티어 상향: {e['description']} ({', '.join(e['evidence'])})")
     return {
         "tier": TIERS[tier],
         "base_tier": TIERS[base_tier],

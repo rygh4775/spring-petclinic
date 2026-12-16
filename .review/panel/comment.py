@@ -39,19 +39,19 @@ def finding_block(result, repo, head):
     link = f"https://github.com/{repo}/blob/{head}/{path}#L{start}" + (f"-L{end}" if end != start else "")
     seats = [props["seat"]] + [s["seat"] for s in props.get("also_reported_by", [])]
     verification = props.get("verification", {})
-    origin = "introduced by this change" if props["origin"] == "introduced" else "pre-existing"
+    origin = "이번 변경으로 발생" if props["origin"] == "introduced" else "기존 문제"
     lines = [
         f"**{clean(result['message']['text'])}**",
-        f"[`{path}:{start}`]({link}) · {origin} · seats: {', '.join(seats)}",
+        f"[`{path}:{start}`]({link}) · {origin} · 좌석: {', '.join(seats)}",
         "",
         clean(props["explanation"]),
     ]
     if props.get("suggestion"):
-        lines += ["", f"*Suggestion:* {clean(props['suggestion'])}"]
+        lines += ["", f"*제안:* {clean(props['suggestion'])}"]
     if verification.get("reason"):
         confidence = verification.get("confidence")
-        detail = f" ({verification.get('verdict')}, confidence {confidence:.2f})" if confidence is not None else ""
-        lines += ["", f"*Verification{detail}:* {clean(verification['reason'])}"]
+        detail = f" ({verification.get('verdict')}, 신뢰도 {confidence:.2f})" if confidence is not None else ""
+        lines += ["", f"*검증{detail}:* {clean(verification['reason'])}"]
     return "\n".join(lines)
 
 
@@ -70,32 +70,32 @@ def build_body(report, results, repo, link_sha=None, advisory=True):
     important, minor, human = pick("verified", "important"), pick("verified", "minor"), pick("needs_human")
     parts = [
         MARKER,
-        f"## AI review panel: {len(important)} important, {len(minor)} minor",
+        f"## AI 리뷰 패널: important {len(important)}건, minor {len(minor)}건",
         "",
-        f"Risk tier **{report.get('tier') or 'n/a'}** · {report.get('change_size') or 'no changes'} · "
-        f"commit `{link_sha[:10]}`",
+        f"위험 티어 **{report.get('tier') or 'n/a'}** · 변경 규모: {report.get('change_size') or '없음'} · "
+        f"커밋 `{link_sha[:10]}`",
     ]
     if report.get("missing_seats"):
         parts += [
             "",
-            f"> **Incomplete review:** these seats did not report: {', '.join(report['missing_seats'])}. "
-            "Their focus areas were not reviewed.",
+            f"> **리뷰 미완료:** 다음 좌석이 결과를 내지 못했습니다: {', '.join(report['missing_seats'])}. "
+            "해당 영역은 리뷰되지 않았습니다.",
         ]
     if advisory:
-        parts += ["", "> Advisory: these findings do not block merging. A person decides what to do with them."]
-    for title, group in (("Important", important), ("Minor", minor), ("Needs a human decision", human)):
+        parts += ["", "> 권고 모드: 아래 발견 사항은 머지를 막지 않습니다. 어떻게 처리할지는 사람이 결정합니다."]
+    for title, group in (("Important", important), ("Minor", minor), ("사람의 판단 필요", human)):
         if group:
             parts += ["", f"### {title}"]
             for result in group:
                 parts += ["", finding_block(result, repo, link_sha), "", "---"]
     if not (important or minor or human) and not report.get("missing_seats"):
-        parts += ["", "The panel reported no verified findings. That means it found nothing, not that nothing is there."]
+        parts += ["", "패널이 검증된 발견 사항을 보고하지 않았습니다. 패널이 찾지 못했다는 뜻이지, 문제가 없다는 뜻은 아닙니다."]
     seats = ", ".join(f"{s.get('seat')} ({s.get('model')})" for s in report.get("seats", []))
     parts += [
         "",
-        f"<sub>Seats: {seats or 'none'}. Reported {counts['reported']}, discarded as unanchored "
-        f"{counts['discarded_unanchored']}, grouped duplicates {counts['grouped_duplicates']}, rejected by the "
-        f"judge {counts['rejected_by_judge']}.</sub>",
+        f"<sub>좌석: {seats or '없음'}. 보고 {counts['reported']}건, 인용 불일치로 폐기 "
+        f"{counts['discarded_unanchored']}건, 중복 묶음 {counts['grouped_duplicates']}건, 판정 모델이 기각 "
+        f"{counts['rejected_by_judge']}건.</sub>",
     ]
     return "\n".join(parts)
 
