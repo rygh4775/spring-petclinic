@@ -51,3 +51,4 @@ CREATE TABLE IF NOT EXISTS visits (
   description TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_visits_pet_id ON visits (pet_id);
+CREATE INDEX IF NOT EXISTS idx_visits_visit_date ON visits (visit_date);
