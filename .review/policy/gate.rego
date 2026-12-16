@@ -1,0 +1,121 @@
+# Merge policy for the gated review pipeline.
+#
+# The AI review panel never approves or blocks. It emits verified, structured findings, and
+# this policy alone decides, from those findings, the risk tier and the size of the change.
+# Limits live in data.json so the merge bar is changed by publishing a new policy version.
+package review.gate
+
+import rego.v1
+
+tier := input.tier
+
+# An unknown tier gets the strictest limits, and is denied below.
+default limits := {"max_changed_lines": 0, "panel_required": true, "fast_path_allowed": false}
+
+limits := data.review.limits[tier]
+
+changed_lines := input.change.lines_added + input.change.lines_deleted
+
+verified(severity) := [f |
+	some f in input.findings
+	f.status == "verified"
+	f.severity == severity
+]
+
+blocking_findings := [f |
+	some f in verified("important")
+	f.origin == "introduced"
+]
+
+needs_human := [f |
+	some f in input.findings
+	f.status == "needs_human"
+]
+
+# --- deny: any message here blocks the merge ---------------------------------------------
+
+deny contains msg if {
+	not data.review.limits[tier]
+	msg := sprintf("알 수 없는 위험 티어입니다: %v", [tier])
+}
+
+deny contains msg if {
+	input.gates_result != "success"
+	msg := sprintf("결정적 게이트가 통과하지 못했습니다 (결과: %v)", [input.gates_result])
+}
+
+deny contains msg if {
+	count(blocking_findings) > 0
+	msg := sprintf("이번 변경으로 발생한 검증된 important 발견 사항이 %d건 있습니다", [count(blocking_findings)])
+}
+
+deny contains msg if {
+	changed_lines > limits.max_changed_lines
+	msg := sprintf(
+		"변경 규모가 %v 티어 상한을 넘습니다 (%d줄 > %d줄). 변경을 나누어 주세요",
+		[tier, changed_lines, limits.max_changed_lines],
+	)
+}
+
+deny contains msg if {
+	limits.panel_required
+	input.gates_result == "success"
+	not input.panel_ran
+	msg := "이 티어는 AI 리뷰 패널이 필수인데 패널 결과가 없습니다"
+}
+
+deny contains msg if {
+	limits.panel_required
+	count(input.missing_seats) > 0
+	msg := sprintf("결과를 내지 못한 패널 좌석이 있습니다: %v", [concat(", ", input.missing_seats)])
+}
+
+# --- warn: shown to the reviewer, never blocks ---------------------------------------------
+
+warn contains msg if {
+	pre_existing := [f | some f in verified("important"); f.origin != "introduced"]
+	count(pre_existing) > 0
+	msg := sprintf("기존 코드의 검증된 important 발견 사항이 %d건 있습니다", [count(pre_existing)])
+}
+
+warn contains msg if {
+	count(needs_human) > 0
+	msg := sprintf("판정 모델이 결론을 내리지 못해 사람의 판단이 필요한 발견 사항이 %d건 있습니다", [count(needs_human)])
+}
+
+warn contains msg if {
+	count(verified("minor")) > 0
+	msg := sprintf("검증된 minor 발견 사항이 %d건 있습니다", [count(verified("minor"))])
+}
+
+# --- decision --------------------------------------------------------------------------------
+
+default allow := false
+
+allow if count(deny) == 0
+
+# A clean low-risk change goes straight to a single approver. Fast-path never applies above T1
+# and never lowers the number of human approvals a tier requires.
+default fast_path := false
+
+fast_path if {
+	allow
+	limits.fast_path_allowed
+	count(input.findings) == 0
+}
+
+decision := {
+	"allow": allow,
+	"fast_path": fast_path,
+	"tier": tier,
+	"deny": sort([m | some m in deny]),
+	"warn": sort([m | some m in warn]),
+	"required_approvals": object.get(limits, "required_approvals", 2),
+	"review_depth": object.get(limits, "review_depth", ""),
+	"changed_lines": changed_lines,
+	"summary": {
+		"important": count(verified("important")),
+		"minor": count(verified("minor")),
+		"needs_human": count(needs_human),
+	},
+}

@@ -1,0 +1,29 @@
+{
+  "review": {
+    "version": "1",
+    "enforce": true,
+    "limits": {
+      "T1": {
+        "max_changed_lines": 1000,
+        "panel_required": false,
+        "fast_path_allowed": true,
+        "required_approvals": 1,
+        "review_depth": "승인자 1명의 가벼운 확인"
+      },
+      "T2": {
+        "max_changed_lines": 600,
+        "panel_required": true,
+        "fast_path_allowed": false,
+        "required_approvals": 1,
+        "review_depth": "전체 리뷰와 tech lead 승인"
+      },
+      "T3": {
+        "max_changed_lines": 400,
+        "panel_required": true,
+        "fast_path_allowed": false,
+        "required_approvals": 2,
+        "review_depth": "사람 리뷰어 2명, 설계가 바뀌면 아키텍처 리뷰 추가"
+      }
+    }
+  }
+}

@@ -1,6 +1,7 @@
 # Gated review pipeline for pull requests, running on the CodeBuild-hosted runner.
 # Stage 1: deterministic risk tier + deterministic gates (secrets, SAST, build, SCA, IaC).
-# Stage 2: AI review panel (one build per seat) and two-stage verification, advisory only.
+# Stage 2: AI review panel (one build per seat) and two-stage verification.
+# Stage 3: deterministic policy gate (Open Policy Agent) on tier, change size and verified findings.
 # Design: https://aws.amazon.com/blogs/devops/building-a-gated-review-pipeline-for-ai-coding-agents-on-aws/
 
 name: Gated review
@@ -22,6 +23,7 @@ env:
   GITLEAKS_VERSION: '8.30.1'
   TRIVY_VERSION: '0.77.0'
   SEMGREP_VERSION: '1.189.0'
+  OPA_VERSION: '1.23.2'
 
 jobs:
   risk-tier:
@@ -171,16 +173,13 @@ jobs:
           name: panel-${{ matrix.seat }}
           path: ${{ runner.temp }}/panel
 
-  # Verifies the seats' findings (deterministic anchor check, then a bounded judgment) and posts
-  # the verified set to the pull request. Advisory: it reports, it does not block.
+  # Verifies the seats' findings (deterministic anchor check, then a bounded judgment) and hands
+  # the verified set to the policy gate. It reports; it never approves or blocks.
   verify-findings:
     needs: [ risk-tier, deterministic-gates, review-panel ]
     # Runs even when a seat failed, so the seats that did report are still verified and the
     # missing ones are called out instead of being read as a clean review.
     if: ${{ !cancelled() && needs.deterministic-gates.result == 'success' && needs.risk-tier.outputs.tier != 'T1' }}
-    permissions:
-      contents: read
-      pull-requests: write
     runs-on:
       - codebuild-petclinic-gha-runner-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
@@ -217,13 +216,6 @@ jobs:
           name: verified-findings
           path: ${{ runner.temp }}/verified
           if-no-files-found: ignore
-      - name: Post findings to the pull request
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: |
-          "$PANEL_PYTHON" "$REVIEW_DIR/panel/comment.py" --results "$RUNNER_TEMP/verified" \
-            --repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER"
       # The findings store. Set the FINDINGS_BUCKET repository variable to enable it.
       - name: Store findings in Amazon S3
         if: vars.FINDINGS_BUCKET != ''
@@ -231,5 +223,87 @@ jobs:
           FINDINGS_BUCKET: ${{ vars.FINDINGS_BUCKET }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          aws s3 cp --recursive "$RUNNER_TEMP/verified" "s3://$FINDINGS_BUCKET/findings/$PR_HEAD_SHA/"
-          aws s3 cp --recursive "$RUNNER_TEMP/panel" "s3://$FINDINGS_BUCKET/findings/$PR_HEAD_SHA/seats/"
+          # Keyed by commit, then by run and attempt, so a re-run never mixes with an earlier one.
+          prefix="s3://$FINDINGS_BUCKET/findings/$PR_HEAD_SHA/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          aws s3 cp --recursive "$RUNNER_TEMP/verified" "$prefix/"
+          aws s3 cp --recursive "$RUNNER_TEMP/panel" "$prefix/seats/"
+
+  # The merge gate. Applies the policy in .review/policy to the tier, the size of the change and
+  # the verified findings, reports the decision on the pull request and fails when it blocks.
+  # It runs whatever happened upstream, so the comment always describes the current commit.
+  policy-gate:
+    needs: [ risk-tier, deterministic-gates, verify-findings ]
+    if: ${{ !cancelled() && needs.risk-tier.result == 'success' }}
+    permissions:
+      contents: read
+      pull-requests: write
+    runs-on:
+      - codebuild-petclinic-gha-runner-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Resolve base and trusted scripts
+        run: |
+          # Pipeline scripts come from the base branch whenever it has them, so a pull request
+          # cannot replace the code that judges it. HEAD is the merge commit; HEAD^1 is the base.
+          git worktree add --detach "$RUNNER_TEMP/base" HEAD^1 >/dev/null
+          if [ -f "$RUNNER_TEMP/base/.review/scripts/resolve_refs.sh" ]; then
+            bash "$RUNNER_TEMP/base/.review/scripts/resolve_refs.sh"
+          else
+            bash .review/scripts/resolve_refs.sh
+          fi
+      - name: Select the gate implementation
+        run: |
+          # The policy and gate scripts come from the base branch. Only while the base branch has
+          # no policy yet (the change that introduces it) is the pull request's copy used.
+          gate_root="$REVIEW_DIR"
+          if [ ! -f "$gate_root/policy/gate.rego" ]; then
+            gate_root="$PWD/.review"
+            echo "::warning::Base branch has no .review/policy; using the pull request's copy"
+          fi
+          echo "GATE_ROOT=$gate_root" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: risk-tier
+          path: ${{ runner.temp }}/tier
+      - uses: actions/download-artifact@v8.0.2
+        # Absent when the panel did not run (T1, or the gates failed); the policy handles that.
+        continue-on-error: true
+        with:
+          name: verified-findings
+          path: ${{ runner.temp }}/verified
+      - name: Install Open Policy Agent and test the policy
+        run: |
+          bash "$GATE_ROOT/scripts/install_opa.sh" "$RUNNER_TEMP/bin" "$GATE_ROOT/policy"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Evaluate policy
+        env:
+          GATES_RESULT: ${{ needs.deterministic-gates.result }}
+        run: |
+          python3 "$GATE_ROOT/scripts/policy_gate.py" evaluate --repo "$PWD" --base "$BASE_SHA" --head "$HEAD_SHA" \
+            --tier-file "$RUNNER_TEMP/tier/tier.json" --gates-result "$GATES_RESULT" \
+            --policy "$GATE_ROOT/policy" --verified "$RUNNER_TEMP/verified" --output "$RUNNER_TEMP/gate"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: policy-gate
+          path: ${{ runner.temp }}/gate
+          if-no-files-found: ignore
+      - name: Report the decision on the pull request
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          python3 "$GATE_ROOT/panel/comment.py" --gate "$RUNNER_TEMP/gate/gate.json" \
+            --results "$RUNNER_TEMP/verified" --repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER"
+      - name: Store the decision in Amazon S3
+        if: vars.FINDINGS_BUCKET != ''
+        env:
+          FINDINGS_BUCKET: ${{ vars.FINDINGS_BUCKET }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          aws s3 cp --recursive "$RUNNER_TEMP/gate" \
+            "s3://$FINDINGS_BUCKET/findings/$PR_HEAD_SHA/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/gate/"
+      - name: Enforce the decision
+        run: python3 "$GATE_ROOT/scripts/policy_gate.py" enforce --gate "$RUNNER_TEMP/gate/gate.json"

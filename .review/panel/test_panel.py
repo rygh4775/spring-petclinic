@@ -158,10 +158,47 @@ class PanelTest(unittest.TestCase):
             "seats": [],
             "counts": {"reported": 1, "discarded_unanchored": 0, "grouped_duplicates": 0, "rejected_by_judge": 0},
         }
-        body = comment.build_body(report, [r], "o/r")
+        body = comment.build_body(None, report, [r], "o/r")
         self.assertIn("important 1건, minor 0건", body)
         self.assertIn(f"https://github.com/o/r/blob/{'a' * 40}/{FILE}#L3", body)
 
+    def gate(self, allow, enforce=True):
+        decision = {
+            "allow": allow,
+            "fast_path": False,
+            "tier": "T2",
+            "deny": [] if allow else ["차단 사유 @someone"],
+            "warn": [],
+            "required_approvals": 1,
+            "review_depth": "전체 리뷰",
+            "changed_lines": 10,
+            "summary": {"important": 0 if allow else 1, "minor": 0, "needs_human": 0},
+        }
+        return {"decision": decision, "head": "b" * 40, "enforce": enforce, "policy_version": "1"}
+
+    def test_comment_leads_with_the_gate_decision(self):
+        body = comment.build_body(self.gate(False))
+        self.assertTrue(body.startswith(comment.MARKER))
+        self.assertIn("## 정책 게이트: 차단", body)
+        self.assertNotIn("@someone", body)
+        self.assertIn("패널이 실행되지 않았습니다", body)
+        self.assertIn("## 정책 게이트: 통과", comment.build_body(self.gate(True)))
+
+    def test_advisory_gate_says_it_does_not_block(self):
+        self.assertIn("머지를 막지 않음", comment.build_body(self.gate(False, enforce=False)))
+
+    def test_oversized_comment_is_truncated(self):
+        r = result()
+        r["properties"]["verification"] = {"status": "verified", "verdict": "valid", "confidence": 0.9, "reason": "r"}
+        r["properties"]["explanation"] = "x" * 5000
+        report = {
+            "head": "a" * 40,
+            "seats": [],
+            "counts": {"reported": 1, "discarded_unanchored": 0, "grouped_duplicates": 0, "rejected_by_judge": 0},
+        }
+        body = comment.build_body(None, report, [r] * 30, "o/r")
+        self.assertLessEqual(len(body), comment.MAX_BODY)
+        self.assertIn("생략", body)
 
 if __name__ == "__main__":
     unittest.main()
