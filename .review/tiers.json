@@ -1,0 +1,54 @@
+{
+  "_comment": "Risk tier rules for the gated review pipeline. Patterns are fnmatch globs matched against repo-relative paths; '*' also matches '/'. A change is T3 if any file matches t3_paths, T1 only if every file matches t1_paths, otherwise T2. Each escalation that fires raises the tier one level (capped at T3).",
+  "t3_paths": [
+    ".github/*",
+    ".review/*",
+    ".kiro/*",
+    "CLAUDE.md",
+    "AGENTS.md",
+    "pom.xml",
+    "build.gradle",
+    "settings.gradle",
+    "gradle.properties",
+    "gradle/*",
+    ".mvn/*",
+    "mvnw",
+    "mvnw.cmd",
+    "gradlew",
+    "gradlew.bat",
+    "src/checkstyle/*",
+    ".devcontainer/*",
+    "docker-compose.yml",
+    "k8s/*",
+    "src/main/resources/db/*",
+    "src/main/resources/application*.properties"
+  ],
+  "t1_paths": [
+    "*.md",
+    "LICENSE.txt",
+    "docs/*",
+    ".editorconfig",
+    ".gitattributes",
+    ".gitignore"
+  ],
+  "test_paths": [
+    "src/test/*"
+  ],
+  "escalations": [
+    {
+      "id": "suppression-added",
+      "description": "Suppression annotation or scanner ignore marker added",
+      "added_line_regex": "@SuppressWarnings|@SuppressFBWarnings|nosemgrep|gitleaks:allow|trivy:ignore|checkstyle:off|CHECKSTYLE:OFF|NOSONAR|@formatter:off"
+    },
+    {
+      "id": "test-skipped",
+      "description": "Test disabled or skipped",
+      "added_line_regex": "@Disabled|@Ignore\\b|assumeTrue\\(\\s*false|-DskipTests|-Dmaven\\.test\\.skip|<skipTests>\\s*true"
+    },
+    {
+      "id": "iam-policy-change",
+      "description": "IAM policy content changed",
+      "added_line_regex": "\"Effect\"\\s*:\\s*\"(Allow|Deny)\"|sts:AssumeRole|iam:PassRole|AWS::IAM::"
+    }
+  ]
+}

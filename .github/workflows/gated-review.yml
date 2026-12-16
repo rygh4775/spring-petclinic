@@ -1,0 +1,116 @@
+# Gated review pipeline for pull requests, running on the CodeBuild-hosted runner.
+# Stage 1: deterministic risk tier + deterministic gates (secrets, SAST, build, SCA, IaC).
+# Design: https://aws.amazon.com/blogs/devops/building-a-gated-review-pipeline-for-ai-coding-agents-on-aws/
+
+name: Gated review
+
+on:
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gated-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+# Scanner versions are pinned here. The runs-on labels below name the CodeBuild runner project
+# (petclinic-gha-runner); update them if the pipeline moves to another repository.
+env:
+  GITLEAKS_VERSION: '8.30.1'
+  TRIVY_VERSION: '0.77.0'
+  SEMGREP_VERSION: '1.189.0'
+
+jobs:
+  risk-tier:
+    # The runner holds AWS credentials, so only branches of this repository may use it.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on:
+      - codebuild-petclinic-gha-runner-${{ github.run_id }}-${{ github.run_attempt }}
+    outputs:
+      tier: ${{ steps.tier.outputs.tier }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Resolve base and trusted scripts
+        id: refs
+        run: bash .review/scripts/resolve_refs.sh
+      - name: Test pipeline scripts
+        run: python3 "$REVIEW_SCRIPTS/test_scripts.py"
+      - name: Assign risk tier
+        id: tier
+        run: |
+          python3 "$REVIEW_SCRIPTS/risk_tier.py" --base "$BASE_SHA" --head "$HEAD_SHA" --output "$RUNNER_TEMP/tier.json"
+          tier="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tier"])' "$RUNNER_TEMP/tier.json")"
+          echo "tier=$tier" >> "$GITHUB_OUTPUT"
+          {
+            echo "## Risk tier: $tier"
+            python3 -c 'import json,sys; [print("- " + r) for r in json.load(open(sys.argv[1]))["reasons"]]' "$RUNNER_TEMP/tier.json"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: risk-tier
+          path: ${{ runner.temp }}/tier.json
+
+  deterministic-gates:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on:
+      - codebuild-petclinic-gha-runner-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6.3.0
+        with:
+          java-version: '17'
+          distribution: 'corretto'
+          cache: maven
+      - name: Resolve base and trusted scripts
+        run: bash .review/scripts/resolve_refs.sh
+      - name: Install scanners
+        run: |
+          bash "$REVIEW_SCRIPTS/install_tools.sh" "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          mkdir -p "$RUNNER_TEMP/findings"
+
+      # Gates run cheapest and most severe first; the first failure stops the job.
+      - name: 'Gate 1: secrets (gitleaks)'
+        run: |
+          gitleaks git --no-banner --redact --log-opts="$BASE_SHA..$HEAD_SHA" \
+            --report-format sarif --report-path "$RUNNER_TEMP/findings/gitleaks-commits.sarif"
+          gitleaks dir . --no-banner --redact \
+            --report-format sarif --report-path "$RUNNER_TEMP/findings/gitleaks-tree.sarif"
+      - name: 'Gate 2: SAST (semgrep, findings introduced by this change)'
+        run: |
+          docker run --rm -v "$PWD:/src" -v "$RUNNER_TEMP/findings:/out" -w /src \
+            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e 'GIT_CONFIG_VALUE_0=*' \
+            "semgrep/semgrep:$SEMGREP_VERSION" \
+            semgrep scan --config p/java --config p/owasp-top-ten --metrics off \
+            --baseline-commit "$BASE_SHA" --severity ERROR --error --sarif-output /out/semgrep.sarif
+      - name: 'Gate 3: format, lint, compile and tests (Maven)'
+        run: ./mvnw -B verify
+      # SCA runs after the build so Trivy resolves the POM from the local Maven cache
+      # instead of sending a burst of requests to Maven Central.
+      - name: 'Gate 4: SCA (trivy, HIGH and CRITICAL)'
+        run: |
+          trivy fs --scanners vuln --severity HIGH,CRITICAL --format sarif \
+            --output "$RUNNER_TEMP/findings/trivy-sca.sarif" pom.xml
+          trivy fs --scanners vuln --severity HIGH,CRITICAL --exit-code 1 pom.xml
+      - name: 'Gate 5: IaC (trivy config, findings introduced by this change)'
+        run: |
+          (cd "$BASE_DIR" && trivy config --quiet --severity HIGH,CRITICAL --format sarif \
+            --output "$RUNNER_TEMP/findings/trivy-iac-base.sarif" .)
+          trivy config --quiet --severity HIGH,CRITICAL --skip-dirs target --skip-dirs build --format sarif \
+            --output "$RUNNER_TEMP/findings/trivy-iac-head.sarif" .
+          python3 "$REVIEW_SCRIPTS/sarif_new.py" "$RUNNER_TEMP/findings/trivy-iac-base.sarif" \
+            "$RUNNER_TEMP/findings/trivy-iac-head.sarif" --output "$RUNNER_TEMP/findings/trivy-iac.sarif"
+
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: gate-findings
+          path: ${{ runner.temp }}/findings
+          if-no-files-found: ignore

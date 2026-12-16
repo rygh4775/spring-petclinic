@@ -6,7 +6,7 @@ name: Java CI with Maven (CodeBuild runner)
 
 on:
   push:
-    branches: [ main, 'rygh4775/codbuild' ]
+    branches: [ main ]
   workflow_dispatch:
 
 jobs:
