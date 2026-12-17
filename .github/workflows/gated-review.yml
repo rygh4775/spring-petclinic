@@ -236,8 +236,7 @@ jobs:
   # existing code record what the code does today, so they are admitted like untrusted
   # contributions: they must pass on every repeated run and measurably improve coverage.
   #
-  # The change's tests run as the same user that holds the reports and the verdict script, so
-  # this job is not an isolation boundary; it runs only after the scanners have passed.
+  # Not an isolation boundary: the change's tests run as the user that holds the verdict's inputs.
   test-admission:
     needs: [ risk-tier, deterministic-gates ]
     if: needs.risk-tier.outputs.test_only == 'true' && needs.deterministic-gates.result == 'success'
@@ -282,7 +281,6 @@ jobs:
         run: |
           # Measured after the change's tests have run, from a base worktree put back to the
           # base commit, so files those tests left behind are not what the verdict is read from.
-          # A test that leaves a process running is not contained; see the comment on this job.
           git -C "$BASE_DIR" reset -q --hard "$BASE_SHA"
           git -C "$BASE_DIR" clean -q -fdx
           (cd "$BASE_DIR" && ./mvnw -B -q clean verify)

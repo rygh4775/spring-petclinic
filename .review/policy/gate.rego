@@ -105,8 +105,17 @@ deny contains msg if {
 	generated_tests
 	admission_reported
 	not admission_granted
-	reasons := object.get(input.test_admission, "reasons", [])
-	msg := sprintf("생성된 테스트가 승인 기준을 통과하지 못했습니다: %v", [concat("; ", reasons)])
+	msg := sprintf("생성된 테스트가 승인 기준을 통과하지 못했습니다: %v", [admission_reasons])
+}
+
+# The denial must not depend on the shape of the reasons the admission job wrote.
+default admission_reasons := "사유가 기록되지 않았습니다"
+
+admission_reasons := concat("; ", reasons) if {
+	reasons := input.test_admission.reasons
+	is_array(reasons)
+	count(reasons) > 0
+	every reason in reasons { is_string(reason) }
 }
 
 # --- warn: shown to the reviewer, never blocks ---------------------------------------------

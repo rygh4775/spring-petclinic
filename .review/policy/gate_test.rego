@@ -138,7 +138,13 @@ test_generated_tests_with_incomplete_admission_block if {
 	not d.allow
 }
 
-test_rejected_admission_without_reasons_blocks if {
+test_rejected_admission_blocks_whatever_its_reasons_are if {
+	every reasons in [null, [], "x", [1], {"a": 1}] {
+		a := {"test_admission": {"admitted": false, "reasons": reasons}}
+		d := gate.decision with input as object.union(base, object.union(agent_tests, a))
+		not d.allow
+		count(d.deny) == 1
+	}
 	d := gate.decision with input as object.union(base, object.union(agent_tests, {"test_admission": {"admitted": false}}))
 	not d.allow
 }
