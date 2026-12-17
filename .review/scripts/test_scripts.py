@@ -4,6 +4,7 @@
 import json
 import os
 import sys
+import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -118,6 +119,39 @@ class CoverageTest(unittest.TestCase):
 
     def test_no_reports_is_rejected(self):
         self.assertFalse(coverage.admit(cov(100, 20), [], 0, 3)["admitted"])
+
+    def read_report(self, text):
+        with tempfile.NamedTemporaryFile("w", suffix=".xml", delete=False) as handle:
+            handle.write(text)
+        self.addCleanup(os.unlink, handle.name)
+        return coverage.read(handle.name)
+
+    def test_reads_report_level_counters_only(self):
+        report = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<!DOCTYPE report PUBLIC "-//JACOCO//DTD Report 1.1//EN" "report.dtd">'
+            '<report name="petclinic"><package name="p">'
+            '<counter type="LINE" missed="1" covered="2"/></package>'
+            '<counter type="LINE" missed="29" covered="312"/>'
+            '<counter type="BRANCH" missed="22" covered="100"/></report>'
+        )
+        self.assertEqual(
+            self.read_report(report),
+            {"line": {"covered": 312, "missed": 29}, "branch": {"covered": 100, "missed": 22}},
+        )
+
+    def test_report_declaring_entities_is_refused(self):
+        report = (
+            '<!DOCTYPE report [<!ENTITY a "aaaa"><!ENTITY b "&a;&a;&a;">]>'
+            '<report name="&b;"><counter type="LINE" missed="0" covered="9"/>'
+            '<counter type="BRANCH" missed="0" covered="9"/></report>'
+        )
+        with self.assertRaises(ValueError):
+            self.read_report(report)
+
+    def test_report_without_counters_is_refused(self):
+        with self.assertRaises(ValueError):
+            self.read_report("<report name='x'/>")
 
 
 class ProvenanceTest(unittest.TestCase):

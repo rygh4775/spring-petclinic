@@ -15,19 +15,44 @@ Usage:
 import argparse
 import json
 import sys
-import xml.etree.ElementTree as ET
+from xml.parsers import expat
 
 COUNTERS = ("LINE", "BRANCH")
 
 
 def read(path):
-    """Report-level covered and missed counts from a JaCoCo XML report."""
-    root = ET.parse(path).getroot()
+    """Report-level covered and missed counts from a JaCoCo XML report.
+
+    The head report is written by the build of the change under review, so it is untrusted.
+    Entity declarations are refused (no entity expansion, no external entities); JaCoCo's own
+    DOCTYPE line declares none.
+    """
     result = {}
-    for counter in root.findall("counter"):
-        kind = counter.get("type")
-        if kind in COUNTERS:
-            result[kind.lower()] = {"covered": int(counter.get("covered")), "missed": int(counter.get("missed"))}
+    depth = 0
+
+    def start(name, attrs):
+        nonlocal depth
+        depth += 1
+        # Report-level counters are direct children of the root element.
+        if depth == 2 and name == "counter" and attrs.get("type") in COUNTERS:
+            result[attrs["type"].lower()] = {"covered": int(attrs["covered"]), "missed": int(attrs["missed"])}
+
+    def end(_name):
+        nonlocal depth
+        depth -= 1
+
+    def refuse_entity(*_args):
+        raise ValueError(f"{path} declares an XML entity")
+
+    parser = expat.ParserCreate()
+    parser.StartElementHandler = start
+    parser.EndElementHandler = end
+    parser.EntityDeclHandler = refuse_entity
+    try:
+        with open(path, "rb") as handle:
+            parser.ParseFile(handle)
+    except (expat.ExpatError, KeyError) as error:
+        raise ValueError(f"{path} is not a readable JaCoCo report: {error}") from error
     missing = [c.lower() for c in COUNTERS if c.lower() not in result]
     if missing:
         raise ValueError(f"{path} has no report-level {', '.join(missing)} counter")
