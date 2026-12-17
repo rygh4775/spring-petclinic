@@ -29,6 +29,8 @@ env:
   TRIVY_VERSION: '0.77.0'
   SEMGREP_VERSION: '1.189.0'
   OPA_VERSION: '1.23.2'
+  # How many times a test-only change must pass before its tests are admitted.
+  ADMISSION_RUNS: '3'
 
 jobs:
   risk-tier:
@@ -248,8 +250,6 @@ jobs:
     if: needs.risk-tier.outputs.test_only == 'true' && needs.deterministic-gates.result == 'success'
     runs-on:
       - codebuild-petclinic-gha-runner-${{ github.run_id }}-${{ github.run_attempt }}
-    env:
-      RUNS: 3
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -264,15 +264,15 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/admission"
           passed=0
-          for i in $(seq 1 "$RUNS"); do
+          for i in $(seq 1 "$ADMISSION_RUNS"); do
             if ./mvnw -B -q clean verify; then
               passed=$((passed + 1))
               cp target/site/jacoco/jacoco.xml "$RUNNER_TEMP/admission/head-$i.xml"
             else
-              echo "::warning::Run $i of $RUNS failed"
+              echo "::warning::Run $i of $ADMISSION_RUNS failed"
             fi
           done
-          echo "$passed $RUNS" > "$RUNNER_TEMP/admission/runs.txt"
+          echo "$passed" > "$RUNNER_TEMP/admission/passed.txt"
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
@@ -294,7 +294,7 @@ jobs:
         with:
           java-version: '17'
           distribution: 'corretto'
-          cache: maven
+          # No dependency cache: nothing a build of the change saved may reach this measurement.
       - name: Resolve base and trusted scripts
         run: |
           # Pipeline scripts come from the base branch whenever it has them, so a pull request
@@ -350,9 +350,9 @@ jobs:
           # trusted: the base report is downloaded over it and the verdict is written elsewhere.
           mkdir -p "$RUNNER_TEMP/verdict"
           cd "$RUNNER_TEMP/admission"
-          read -r passed total < runs.txt || { passed=0; total=3; }
+          read -r passed < passed.txt || passed=0
           python3 "$REVIEW_SCRIPTS/coverage.py" admit --base base.xml --head head-*.xml \
-            --runs-passed "$passed" --runs-total "$total" --output "$RUNNER_TEMP/verdict/admission.json"
+            --runs-passed "$passed" --runs-total "$ADMISSION_RUNS" --output "$RUNNER_TEMP/verdict/admission.json"
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: test-admission
@@ -408,7 +408,9 @@ jobs:
           name: verified-findings
           path: ${{ runner.temp }}/verified
       - uses: actions/download-artifact@v8.0.2
-        # Present only for test-only changes.
+        # Only the verdict of an admission job that succeeded in this run counts; without it the
+        # policy sees no admission result and blocks generated tests.
+        if: needs.test-admission.result == 'success'
         continue-on-error: true
         with:
           name: test-admission
