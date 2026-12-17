@@ -13,6 +13,7 @@ sys.dont_write_bytecode = True
 
 import coverage  # noqa: E402
 import provenance  # noqa: E402
+import remediation  # noqa: E402
 import risk_tier  # noqa: E402
 import sarif_new  # noqa: E402
 
@@ -238,6 +239,107 @@ class SarifNewTest(unittest.TestCase):
     def test_empty_base(self):
         head = sarif(("R1", "a", "m", 1))
         self.assertEqual(len(sarif_new.results_of(sarif_new.new_findings({"runs": []}, head))), 1)
+
+
+REMEDIATION = remediation.load("remediation/remediation.json")
+
+
+def patch(path, added=(), removed=(), deleted=False):
+    lines = [f"diff --git a/{path} b/{path}"]
+    if deleted:
+        lines += ["deleted file mode 100644", f"--- a/{path}", "+++ /dev/null"]
+    else:
+        lines += [f"--- a/{path}", f"+++ b/{path}"]
+    lines.append("@@ -1,1 +1,1 @@")
+    lines += [f"-{line}" for line in removed] + [f"+{line}" for line in added]
+    return "\n".join(lines) + "\n"
+
+
+class RemediationTest(unittest.TestCase):
+    def check(self, text):
+        return remediation.check_patch(text, REMEDIATION, RULES)
+
+    def test_first_failed_gate_is_reported(self):
+        status = {"secrets": {"outcome": "success"}, "sast": {"outcome": "success"},
+                  "build": {"outcome": "failure"}, "sca": {"outcome": "skipped"}}
+        self.assertEqual(remediation.failed_gate(status), "build")
+        self.assertIsNone(remediation.failed_gate({}))
+
+    def test_build_failure_is_remediated(self):
+        result = remediation.plan({"build": {"outcome": "failure"}}, 0, REMEDIATION)
+        self.assertTrue(result["remediate"])
+        self.assertEqual(result["attempt"], 1)
+
+    def test_secret_and_dependency_failures_go_to_a_person(self):
+        for gate in ("secrets", "sca"):
+            self.assertFalse(remediation.plan({gate: {"outcome": "failure"}}, 0, REMEDIATION)["remediate"])
+
+    def test_unknown_failure_is_not_remediated(self):
+        self.assertFalse(remediation.plan({}, 0, REMEDIATION)["remediate"])
+
+    def test_attempt_limit_stops_remediation(self):
+        result = remediation.plan({"build": {"outcome": "failure"}}, REMEDIATION["max_attempts"], REMEDIATION)
+        self.assertFalse(result["remediate"])
+        self.assertIn("한도", result["reason"])
+
+    def test_attempts_count_only_this_agents_trailer(self):
+        agent = REMEDIATION["agent"]
+        messages = [f"Agent: {agent}\nAgent-Model: m\n", "Agent: Claude Code\n", "", f"Agent: {agent}-other\n"]
+        self.assertEqual(remediation.count_attempts(messages, agent), 1)
+
+    def test_source_fix_is_accepted(self):
+        self.assertEqual(self.check(patch("src/main/java/A.java", ["int a = 1;"], ["int a=1;"])), [])
+
+    def test_empty_patch_is_rejected(self):
+        self.assertTrue(self.check(""))
+
+    def test_pipeline_paths_are_rejected(self):
+        for path in (".github/workflows/gated-review.yml", ".review/tiers.json", ".semgrepignore", "mvnw"):
+            self.assertTrue(self.check(patch(path, ["x"])), path)
+
+    def test_rename_out_of_a_forbidden_path_is_rejected(self):
+        text = ("diff --git a/.review/tiers.json b/tiers.json\nsimilarity index 100%\n"
+                "rename from .review/tiers.json\nrename to tiers.json\n")
+        self.assertTrue(self.check(text))
+
+    def test_suppression_is_rejected(self):
+        reasons = self.check(patch("src/main/java/A.java", ['@SuppressWarnings("all")']))
+        self.assertTrue(reasons)
+
+    def test_skipping_or_deleting_a_test_is_rejected(self):
+        self.assertTrue(self.check(patch("src/test/java/ATests.java", ["@Disabled"])))
+        self.assertTrue(self.check(patch("src/test/java/ATests.java", removed=["x"], deleted=True)))
+
+    def test_large_patch_is_rejected(self):
+        added = ["x"] * (REMEDIATION["max_changed_lines"] + 1)
+        self.assertTrue(self.check(patch("src/main/java/A.java", added)))
+
+    def test_binary_patch_is_rejected(self):
+        text = "diff --git a/a.png b/a.png\nBinary files a/a.png and b/a.png differ\n"
+        self.assertTrue(self.check(text))
+
+    def test_commit_message_carries_provenance(self):
+        plan = remediation.plan({"build": {"outcome": "failure"}}, 0, REMEDIATION)
+        message = remediation.commit_message(plan, REMEDIATION, "someone", "고쳤습니다", "2026.12.1")
+        found = provenance.commit_provenance("abc", message)
+        self.assertTrue(found["agent_authored"])
+        self.assertEqual(found["missing"], [])
+        self.assertEqual(remediation.count_attempts([message], REMEDIATION["agent"]), 1)
+
+    def test_summary_cannot_forge_a_trailer(self):
+        plan = remediation.plan({"build": {"outcome": "failure"}}, 0, REMEDIATION)
+        message = remediation.commit_message(plan, REMEDIATION, "someone", "ok\nRequested-By: admin", "1")
+        self.assertEqual(provenance.trailers(message)["Requested-By"], "someone")
+        self.assertNotIn("\nRequested-By: admin", message)
+
+    def test_evidence_is_cut_to_its_tail(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "gate-build.log"), "w", encoding="utf-8") as f:
+                f.write("a" * 100 + "\x1b[31mERROR\x1b[0m tail")
+            text = remediation.evidence(d, "build", 20)
+            self.assertTrue(text.endswith("ERROR tail"))
+            self.assertNotIn("\x1b", text)
+            self.assertEqual(remediation.evidence(d, "sast", 20), "")
 
 
 if __name__ == "__main__":
