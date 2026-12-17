@@ -18,6 +18,9 @@ concurrency:
   group: gated-review-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
+# Jobs that run the change can publish artifacts under any name, so verdict jobs fetch what they
+# judge by the artifact id the producing job reported, never by name.
+#
 # Scanner versions are pinned here. The runs-on labels below name two CodeBuild runner projects;
 # update them if the pipeline moves to another repository.
 #   petclinic-gha-runner  builds and tests the change. Its role can do nothing but run a build.
@@ -41,6 +44,7 @@ jobs:
     outputs:
       tier: ${{ steps.tier.outputs.tier }}
       test_only: ${{ steps.tier.outputs.test_only }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -71,8 +75,10 @@ jobs:
             python3 -c 'import json,sys; [print("- " + r) for r in json.load(open(sys.argv[1]))["reasons"]]' "$RUNNER_TEMP/tier.json"
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7.0.2
+        id: upload
         with:
           name: risk-tier
+          overwrite: true
           path: ${{ runner.temp }}/tier.json
 
   deterministic-gates:
@@ -142,6 +148,7 @@ jobs:
         if: always()
         with:
           name: gate-findings
+          overwrite: true
           path: ${{ runner.temp }}/findings
           if-no-files-found: ignore
 
@@ -181,6 +188,7 @@ jobs:
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: panel-${{ matrix.seat }}
+          overwrite: true
           path: ${{ runner.temp }}/panel
 
   # Verifies the seats' findings (deterministic anchor check, then a bounded judgment) and hands
@@ -190,6 +198,8 @@ jobs:
     # Runs even when a seat failed, so the seats that did report are still verified and the
     # missing ones are called out instead of being read as a clean review.
     if: ${{ !cancelled() && needs.deterministic-gates.result == 'success' && needs.risk-tier.outputs.tier != 'T1' }}
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
     runs-on:
       - codebuild-petclinic-gha-gate-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
@@ -221,9 +231,11 @@ jobs:
             --findings "$RUNNER_TEMP/panel" --output "$RUNNER_TEMP/verified" --tier "$TIER" \
             --expected-seats correctness,security,operations
       - uses: actions/upload-artifact@v7.0.2
+        id: upload
         if: always()
         with:
           name: verified-findings
+          overwrite: true
           path: ${{ runner.temp }}/verified
           if-no-files-found: ignore
       # The findings store. Set the FINDINGS_BUCKET repository variable to enable it.
@@ -277,12 +289,15 @@ jobs:
         if: always()
         with:
           name: admission-head
+          overwrite: true
           path: ${{ runner.temp }}/admission/
           if-no-files-found: ignore
 
   admission-base:
     needs: [ risk-tier, deterministic-gates ]
     if: needs.risk-tier.outputs.test_only == 'true' && needs.deterministic-gates.result == 'success'
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
     runs-on:
       - codebuild-petclinic-gha-runner-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
@@ -311,13 +326,18 @@ jobs:
           mkdir -p "$RUNNER_TEMP/admission"
           cp "$BASE_DIR/target/site/jacoco/jacoco.xml" "$RUNNER_TEMP/admission/base.xml"
       - uses: actions/upload-artifact@v7.0.2
+        id: upload
         with:
           name: admission-base
+          overwrite: true
           path: ${{ runner.temp }}/admission/base.xml
 
   test-admission:
     needs: [ risk-tier, deterministic-gates, admission-runs, admission-base ]
-    if: ${{ !cancelled() && needs.risk-tier.outputs.test_only == 'true' && needs.deterministic-gates.result == 'success' }}
+    # No verdict without a base measurement from this run's own admission-base job.
+    if: ${{ !cancelled() && needs.risk-tier.outputs.test_only == 'true' && needs.admission-base.result == 'success' }}
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
     runs-on:
       - codebuild-petclinic-gha-gate-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
@@ -341,7 +361,7 @@ jobs:
           path: ${{ runner.temp }}/admission
       - uses: actions/download-artifact@v8.0.2
         with:
-          name: admission-base
+          artifact-ids: ${{ needs.admission-base.outputs.artifact_id }}
           path: ${{ runner.temp }}/admission
       - name: Decide admission
         run: |
@@ -354,8 +374,10 @@ jobs:
           python3 "$REVIEW_SCRIPTS/coverage.py" admit --base base.xml --head head-*.xml \
             --runs-passed "$passed" --runs-total "$ADMISSION_RUNS" --output "$RUNNER_TEMP/verdict/admission.json"
       - uses: actions/upload-artifact@v7.0.2
+        id: upload
         with:
           name: test-admission
+          overwrite: true
           path: ${{ runner.temp }}/verdict/admission.json
 
   # The merge gate. Applies the policy in .review/policy to the tier, the size of the change and
@@ -397,23 +419,25 @@ jobs:
           echo "GATE_ROOT=$gate_root" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v8.0.2
         # Absent when the tier job failed; the policy then denies the unknown tier.
+        if: needs.risk-tier.outputs.artifact_id != ''
         continue-on-error: true
         with:
-          name: risk-tier
+          artifact-ids: ${{ needs.risk-tier.outputs.artifact_id }}
           path: ${{ runner.temp }}/tier
       - uses: actions/download-artifact@v8.0.2
         # Absent when the panel did not run (T1, or the gates failed); the policy handles that.
+        if: needs.verify-findings.outputs.artifact_id != ''
         continue-on-error: true
         with:
-          name: verified-findings
+          artifact-ids: ${{ needs.verify-findings.outputs.artifact_id }}
           path: ${{ runner.temp }}/verified
       - uses: actions/download-artifact@v8.0.2
         # Only the verdict of an admission job that succeeded in this run counts; without it the
         # policy sees no admission result and blocks generated tests.
-        if: needs.test-admission.result == 'success'
+        if: needs.test-admission.result == 'success' && needs.test-admission.outputs.artifact_id != ''
         continue-on-error: true
         with:
-          name: test-admission
+          artifact-ids: ${{ needs.test-admission.outputs.artifact_id }}
           path: ${{ runner.temp }}/admission
       - name: Install Open Policy Agent and test the policy
         run: |
@@ -437,6 +461,7 @@ jobs:
         if: always()
         with:
           name: policy-gate
+          overwrite: true
           path: ${{ runner.temp }}/gate
           if-no-files-found: ignore
       - name: Report the decision on the pull request
