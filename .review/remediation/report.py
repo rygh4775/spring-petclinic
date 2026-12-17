@@ -51,7 +51,7 @@ def build_body(plan, check, summary, agent, head, state, detail=None):
     elif check and check.get("accepted") and state != "failed":
         lines.append(
             "에이전트의 패치가 검사를 통과했습니다. PR 브랜치에 커밋으로 올리고, 새 커밋에서 파이프라인이 처음부터 다시 실행됩니다. "
-            "기존 승인은 무효가 되며, 수정 내용은 사람이 리뷰해야 합니다."
+            "수정 내용은 사람이 리뷰해야 합니다."
         )
     elif check and not check.get("accepted"):
         lines.append("에이전트의 패치가 다음 이유로 검사를 통과하지 못해 올리지 않았습니다. 사람이 처리해야 합니다.")

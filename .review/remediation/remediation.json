@@ -38,7 +38,14 @@
     ".mvn/*",
     "mvnw",
     "mvnw.cmd",
-    "src/checkstyle/*"
+    "src/checkstyle/*",
+    "pom.xml",
+    "build.gradle",
+    "settings.gradle",
+    "gradle.properties",
+    "gradle/*",
+    "gradlew",
+    "gradlew.bat"
   ],
   "rejected_escalations": [
     "suppression-added",

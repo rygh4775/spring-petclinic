@@ -27,6 +27,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 GATE_ORDER = ["secrets", "sast", "build", "sca", "iac"]
+TEST_ANNOTATION = re.compile(r"@(Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate)\b")
 
 
 def load(name):
@@ -83,7 +84,7 @@ def parse_patch(text):
     files, current = [], None
     for line in text.splitlines():
         if line.startswith("diff --git "):
-            current = {"path": None, "old_path": None, "deleted": False, "binary": False, "added": [], "removed": 0}
+            current = {"path": None, "old_path": None, "deleted": False, "binary": False, "added": [], "removed": []}
             files.append(current)
         elif current is None:
             continue
@@ -93,6 +94,9 @@ def parse_patch(text):
             current["binary"] = True
         elif line.startswith("rename from "):
             current["old_path"] = line[len("rename from "):]
+        elif line.startswith("rename to "):
+            # A rename without content changes has no ---/+++ lines; this is its only destination.
+            current["path"] = line[len("rename to "):]
         elif line.startswith("--- "):
             if line.startswith("--- a/"):
                 current["old_path"] = line[6:].rstrip("\t")
@@ -102,7 +106,7 @@ def parse_patch(text):
         elif line.startswith("+"):
             current["added"].append(line[1:])
         elif line.startswith("-"):
-            current["removed"] += 1
+            current["removed"].append(line[1:])
     for f in files:
         f["path"] = f["path"] or f["old_path"]
     return files
@@ -129,7 +133,14 @@ def check_patch(text, config, rules):
             reasons.append(f"binary 변경이 있습니다: {f['path']}")
         if f["deleted"] and any_match(f["old_path"] or f["path"], rules.get("test_paths", [])):
             reasons.append(f"테스트 파일을 삭제했습니다: {f['old_path'] or f['path']}")
-    changed = sum(len(f["added"]) + f["removed"] for f in files)
+        if any_match(f["path"], rules.get("test_paths", [])) or any_match(f["old_path"], rules.get("test_paths", [])):
+            # Removing a test passes a failing suite as surely as skipping it does.
+            lost = sum(1 for l in f["removed"] if TEST_ANNOTATION.search(l)) - sum(
+                1 for l in f["added"] if TEST_ANNOTATION.search(l)
+            )
+            if lost > 0 and not f["deleted"]:
+                reasons.append(f"테스트 메서드를 {lost}개 제거했습니다: {f['path']}")
+    changed = sum(len(f["added"]) + len(f["removed"]) for f in files)
     if changed > config["max_changed_lines"]:
         reasons.append(f"변경이 {changed}줄로 한도({config['max_changed_lines']}줄)를 넘습니다")
     for rule in rules.get("escalations", []):

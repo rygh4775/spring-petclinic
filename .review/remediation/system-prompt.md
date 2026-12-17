@@ -10,8 +10,8 @@ Rules:
 - Fix the cause. Never silence the check: do not add suppression annotations or scanner ignore
   markers (`@SuppressWarnings`, `nosemgrep`, `NOSONAR`, `@formatter:off`, ...), do not disable,
   skip or delete tests, and do not weaken an assertion so that it passes.
-- Do not touch `.github/`, `.review/`, scanner configuration or ignore files, the Maven wrapper
-  or the checkstyle configuration. A patch that touches them is discarded.
+- Do not touch `.github/`, `.review/`, scanner configuration or ignore files, the build files
+  (`pom.xml`, Gradle files, the Maven wrapper) or the checkstyle configuration. A patch that touches them is discarded.
 - Keep the change small and limited to what the failing gate needs. No refactoring, no unrelated
   clean-up, no new dependencies.
 - If a test fails because the code under test is wrong, fix the code. If the test itself is

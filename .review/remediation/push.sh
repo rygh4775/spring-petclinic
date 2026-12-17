@@ -37,5 +37,7 @@ if [ "$(git rev-parse HEAD)" != "$expected" ]; then
 fi
 git apply --index --whitespace=nowarn "$patch"
 git -c user.name="$agent" -c user.email="$agent@users.noreply.github.com" commit -q -F "$message"
-git push -q origin "HEAD:refs/heads/$branch"
+# The lease makes the push conditional on the branch still being at the commit the agent
+# worked on, so a branch that was rolled back or deleted meanwhile is not overwritten.
+git push -q --force-with-lease="refs/heads/$branch:$expected" origin "HEAD:refs/heads/$branch"
 git rev-parse HEAD

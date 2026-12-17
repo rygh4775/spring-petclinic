@@ -302,6 +302,22 @@ class RemediationTest(unittest.TestCase):
                 "rename from .review/tiers.json\nrename to tiers.json\n")
         self.assertTrue(self.check(text))
 
+    def test_pure_rename_into_a_forbidden_path_is_rejected(self):
+        text = ("diff --git a/notes.yml b/.github/workflows/notes.yml\nsimilarity index 100%\n"
+                "rename from notes.yml\nrename to .github/workflows/notes.yml\n")
+        self.assertTrue(self.check(text))
+
+    def test_build_files_are_rejected(self):
+        self.assertTrue(self.check(patch("pom.xml", ["<x/>"])))
+
+    def test_removing_a_test_method_is_rejected(self):
+        removed = ["\t@Test", "\tvoid shouldParse() {", "\t}"]
+        self.assertTrue(self.check(patch("src/test/java/ATests.java", removed=removed)))
+
+    def test_rewriting_a_test_method_is_accepted(self):
+        text = patch("src/test/java/ATests.java", ["\t@Test", "\tvoid parses() {"], ["\t@Test", "\tvoid shouldParse() {"])
+        self.assertEqual(self.check(text), [])
+
     def test_suppression_is_rejected(self):
         reasons = self.check(patch("src/main/java/A.java", ['@SuppressWarnings("all")']))
         self.assertTrue(reasons)
