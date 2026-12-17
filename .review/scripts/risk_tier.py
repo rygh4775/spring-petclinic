@@ -92,8 +92,12 @@ def classify(files, added, rules):
     tier = min(base_tier + len(escalations), 2)
     for e in escalations:
         reasons.append(f"티어 상향: {e['description']} ({', '.join(e['evidence'])})")
+    test_only = bool(paths) and all(
+        status in ("A", "M") and matches(path, rules.get("test_paths", [])) for status, path in files
+    )
     return {
         "tier": TIERS[tier],
+        "test_only": test_only,
         "base_tier": TIERS[base_tier],
         "escalations": escalations,
         "reasons": reasons,

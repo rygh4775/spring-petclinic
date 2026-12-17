@@ -40,5 +40,5 @@ fetch_verified "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY
 docker pull --quiet "semgrep/semgrep:${SEMGREP_VERSION}"
 
 "$bin_dir/gitleaks" version
-"$bin_dir/trivy" --version | head -1
+"$bin_dir/trivy" --version | sed -n 1p
 docker run --rm "semgrep/semgrep:${SEMGREP_VERSION}" semgrep --version

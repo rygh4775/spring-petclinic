@@ -115,3 +115,55 @@ test_human_commits_need_no_provenance if {
 	d := gate.decision with input as object.union(base, p)
 	d.allow
 }
+
+agent_tests := {
+	"test_only": true,
+	"provenance": {"agent_authored": true, "complete": true, "incomplete_commits": []},
+}
+
+test_generated_tests_without_admission_result_block if {
+	d := gate.decision with input as object.union(base, agent_tests)
+	not d.allow
+}
+
+# policy_gate.py writes `"test_admission": null` when the artifact is missing.
+test_generated_tests_with_null_admission_block if {
+	d := gate.decision with input as object.union(base, object.union(agent_tests, {"test_admission": null}))
+	not d.allow
+	count(d.deny) == 1
+}
+
+test_generated_tests_with_incomplete_admission_block if {
+	d := gate.decision with input as object.union(base, object.union(agent_tests, {"test_admission": {"reasons": []}}))
+	not d.allow
+}
+
+test_rejected_admission_blocks_whatever_its_reasons_are if {
+	every reasons in [null, [], "x", [1], {"a": 1}] {
+		a := {"test_admission": {"admitted": false, "reasons": reasons}}
+		d := gate.decision with input as object.union(base, object.union(agent_tests, a))
+		not d.allow
+		count(d.deny) == 1
+	}
+	d := gate.decision with input as object.union(base, object.union(agent_tests, {"test_admission": {"admitted": false}}))
+	not d.allow
+}
+
+test_generated_tests_that_do_not_improve_coverage_block if {
+	a := {"test_admission": {"admitted": false, "reasons": ["커버리지가 개선되지 않았습니다"], "delta": {"line": 0, "branch": 0}}}
+	d := gate.decision with input as object.union(base, object.union(agent_tests, a))
+	not d.allow
+}
+
+test_admitted_generated_tests_pass_with_a_note if {
+	a := {"test_admission": {"admitted": true, "reasons": [], "delta": {"line": 4, "branch": 1}}}
+	d := gate.decision with input as object.union(base, object.union(agent_tests, a))
+	d.allow
+	count(d.warn) == 1
+}
+
+test_human_written_tests_need_no_admission if {
+	p := {"test_only": true, "provenance": {"agent_authored": false, "complete": true, "incomplete_commits": []}}
+	d := gate.decision with input as object.union(base, p)
+	d.allow
+}

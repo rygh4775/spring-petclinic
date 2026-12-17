@@ -21,7 +21,7 @@ curl -fsSL --retry 3 --max-time 120 -o "$work/$asset" "$base_url/$asset"
 curl -fsSL --retry 3 --max-time 60 -o "$work/$asset.sha256" "$base_url/$asset.sha256"
 (cd "$work" && sha256sum -c "$asset.sha256")
 install -m 0755 "$work/$asset" "$bin_dir/opa"
-"$bin_dir/opa" version | head -1
+"$bin_dir/opa" version | sed -n 1p
 
 if [ -n "$policy_dir" ]; then
   "$bin_dir/opa" check --strict "$policy_dir"
