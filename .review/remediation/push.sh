@@ -2,11 +2,12 @@
 # Commit a checked patch on top of the pull request branch and push it through the
 # CodeConnections GitHub App connection, using the runner's role. No code of the change runs here.
 #
-# usage: push.sh <owner/name> <branch> <expected head sha> <patch> <commit message file>
-# Prints the new commit id. Exit code 3: the branch moved while the agent was working.
+# usage: push.sh <owner/name> <branch> <expected head sha> <patch> <commit message file> <checked tree>
+# The commit must have exactly the tree the patch check judged. Prints the new commit id.
+# Exit code 3: the branch moved while the agent was working. Exit code 4: unexpected tree.
 set -euo pipefail
 
-repository="$1" branch="$2" expected="$3" patch="$(realpath "$4")" message="$(realpath "$5")"
+repository="$1" branch="$2" expected="$3" patch="$(realpath "$4")" message="$(realpath "$5")" checked="$6"
 here="$(cd "$(dirname "$0")" && pwd)"
 
 [[ "$repository" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "Unexpected repository name" >&2; exit 2; }
@@ -36,6 +37,10 @@ if [ "$(git rev-parse HEAD)" != "$expected" ]; then
   exit 3
 fi
 git apply --index --whitespace=nowarn "$patch"
+if [ "$(git write-tree)" != "$checked" ]; then
+  echo "Applying the patch did not produce the tree that was checked" >&2
+  exit 4
+fi
 git -c user.name="$agent" -c user.email="$agent@users.noreply.github.com" commit -q -F "$message"
 # The lease makes the push conditional on the branch still being at the commit the agent
 # worked on, so a branch that was rolled back or deleted meanwhile is not overwritten.

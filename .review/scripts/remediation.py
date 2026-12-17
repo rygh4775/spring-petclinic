@@ -7,12 +7,12 @@ whether an attempt is made, and whether the patch may be pushed, is here and is 
   plan     which gate failed, whether it is one the agent may repair, and whether the pull
            request still has attempts left
   check    whether a patch stays inside the limits (paths, size, no suppressions, no skipped
-           or deleted tests)
+           or removed tests), judged on what Git makes of the patch, not on the patch text
   message  the commit message, with the provenance trailers
 
 Usage:
   remediation.py plan --repo <checkout> --base <sha> --head <sha> --findings <dir> --output plan.json
-  remediation.py check --patch fix.patch --output check.json
+  remediation.py check --repo <checkout> --head <pr head sha> --patch fix.patch --output check.json
   remediation.py message --plan plan.json --requested-by <login> [--summary summary.txt]
 Configuration is read from ../remediation/remediation.json and ../tiers.json next to this script.
 """
@@ -24,6 +24,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 GATE_ORDER = ["secrets", "sast", "build", "sca", "iac"]
@@ -69,86 +70,135 @@ def plan(status, attempts, config):
 def evidence(findings_dir, gate, limit):
     """The failing gate's log, cut to its tail. It is output of untrusted code; callers pass it as data."""
     path = os.path.join(findings_dir, f"gate-{gate}.log")
+    findings = sarif_findings(findings_dir, gate)
     if not os.path.isfile(path):
-        return ""
+        return findings
     with open(path, encoding="utf-8", errors="replace") as f:
         text = f.read()
+    limit = max(limit - len(findings), limit // 2)
     # ANSI colour codes and other control characters carry nothing the agent needs.
     text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", text)
     text = "".join(ch for ch in text if ch in "\n\t" or ord(ch) >= 32)
-    return text if len(text) <= limit else "[... 앞부분 생략 ...]\n" + text[-limit:]
+    return findings + (text if len(text) <= limit else "[... 앞부분 생략 ...]\n" + text[-limit:])
 
 
-def parse_patch(text):
-    """Files a `git diff` touches, with the lines it adds and removes."""
-    files, current = [], None
-    for line in text.splitlines():
-        if line.startswith("diff --git "):
-            current = {"path": None, "old_path": None, "deleted": False, "binary": False, "renamed": False,
-                       "quoted": '"' in line, "added": [], "removed": []}
-            files.append(current)
-        elif current is None:
+SARIF_FILES = {"sast": ["semgrep.sarif"], "iac": ["trivy-iac.sarif"]}
+
+
+def sarif_findings(findings_dir, gate, limit=30):
+    """Rule, location and message of the scanner findings behind a failed gate, when it wrote any."""
+    lines = []
+    for name in SARIF_FILES.get(gate, []):
+        try:
+            with open(os.path.join(findings_dir, name), encoding="utf-8") as f:
+                runs = json.load(f).get("runs", [])
+        except (OSError, ValueError):
             continue
-        elif line.startswith("deleted file mode"):
-            current["deleted"] = True
-        elif line.startswith(("GIT binary patch", "Binary files ")):
-            current["binary"] = True
-        elif line.startswith(("rename from ", "copy from ")):
-            current["renamed"] = True
-            current["old_path"] = line.split(" ", 2)[2]
-        elif line.startswith(("rename to ", "copy to ")):
-            # A rename without content changes has no ---/+++ lines; this is its only destination.
-            current["path"] = line.split(" ", 2)[2]
-        elif line.startswith("--- "):
-            if line.startswith("--- a/"):
-                current["old_path"] = line[6:].rstrip("\t")
-        elif line.startswith("+++ "):
-            if line.startswith("+++ b/"):
-                current["path"] = line[6:].rstrip("\t")
-        elif line.startswith("+"):
-            current["added"].append(line[1:])
-        elif line.startswith("-"):
-            current["removed"].append(line[1:])
-    for f in files:
-        f["path"] = f["path"] or f["old_path"]
-    return files
+        for run in runs:
+            for result in run.get("results", []):
+                location = ((result.get("locations") or [{}])[0]).get("physicalLocation", {})
+                uri = location.get("artifactLocation", {}).get("uri", "?")
+                line = location.get("region", {}).get("startLine", "?")
+                message = " ".join(str(result.get("message", {}).get("text", "")).split())[:300]
+                lines.append(f"{result.get('ruleId', '?')} at {uri}:{line}: {message}")
+    if not lines:
+        return ""
+    return "Scanner findings:\n" + "\n".join(lines[:limit]) + "\n\n"
 
 
-def check_patch(text, config, rules):
-    """Reasons the patch may not be pushed; an empty list means it may."""
-    files = parse_patch(text)
+class PatchError(Exception):
+    pass
+
+
+def parse_hunks(text):
+    """Added and removed lines of one file's `git diff -U0`, read by the hunk headers' line counts
+    so that file content which looks like a diff header is never taken for one."""
+    added, removed = [], []
+    lines = text.split("\n")
+    i = 0
+    while i < len(lines):
+        match = re.match(r"^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@", lines[i])
+        i += 1
+        if not match:
+            continue
+        old = int(match.group(1)) if match.group(1) is not None else 1
+        new = int(match.group(2)) if match.group(2) is not None else 1
+        while (old or new) and i < len(lines):
+            line = lines[i]
+            i += 1
+            if line.startswith("\\"):  # "\ No newline at end of file"
+                continue
+            if old:
+                removed.append(line[1:])
+                old -= 1
+            else:
+                added.append(line[1:])
+                new -= 1
+    return added, removed
+
+
+def applied_changes(repo, head, patch_file):
+    """What the patch does to the head commit, as Git itself applies it.
+
+    The patch text is never interpreted here: it is applied to a scratch index and the result is
+    read back from Git (paths, file modes, line counts), which is also what gets pushed.
+    Returns (tree id, [file]). Raises PatchError when Git cannot apply the patch.
+    """
+    with tempfile.TemporaryDirectory() as scratch:
+        env = {**os.environ, "GIT_INDEX_FILE": os.path.join(scratch, "index")}
+
+        def git(*args):
+            done = subprocess.run(["git", "-C", repo, "-c", "core.quotePath=false", *args], env=env,
+                                  capture_output=True, text=True, errors="replace")
+            if done.returncode != 0:
+                raise PatchError(done.stderr.strip()[-400:] or f"git {args[0]} failed")
+            return done.stdout
+
+        git("read-tree", head)
+        git("apply", "--cached", "--whitespace=nowarn", os.path.abspath(patch_file))
+        tree = git("write-tree").strip()
+        files = []
+        raw = git("diff", "--raw", "--no-renames", "--no-abbrev", "-z", head, tree).split("\0")
+        for meta, path in zip(raw[0::2], raw[1::2]):
+            _, new_mode, _, _, status = meta.lstrip(":").split(" ")
+            numstat = git("diff", "--numstat", "--no-renames", head, tree, "--", path)
+            diff = git("diff", "--no-renames", "--unified=0", "--no-color", "--no-ext-diff", head, tree, "--", path)
+            added, removed = parse_hunks(diff)
+            files.append({"path": path, "status": status, "mode": new_mode, "binary": numstat.startswith("-\t"),
+                          "added": added, "removed": removed})
+    return tree, files
+
+
+def check_changes(files, config, rules):
+    """Reasons the change may not be pushed; an empty list means it may."""
     if not files:
         return ["에이전트가 변경을 만들지 않았습니다"]
     reasons = []
 
     def any_match(path, patterns):
-        return path is not None and any(fnmatch.fnmatchcase(path, p) for p in patterns)
+        return any(fnmatch.fnmatchcase(path, p) for p in patterns)
 
     for f in files:
-        touched = [p for p in (f["path"], f["old_path"]) if p]
-        if not touched:
-            reasons.append("경로를 읽을 수 없는 변경이 있습니다")
-        for path in dict.fromkeys(touched):
-            if any_match(path, config["forbidden_paths"]):
-                reasons.append(f"수정이 금지된 경로를 변경했습니다: {path}")
-        # A fix has no need to move files, and a move can take a test out of the suite or carry
-        # a file into a protected directory. Quoted paths (non-ASCII or special characters) are
-        # not decoded here, so they cannot be checked against the path rules.
-        if f["renamed"]:
-            reasons.append(f"파일을 옮기거나 복사했습니다: {f['old_path']} → {f['path']}")
-        if f["quoted"]:
-            reasons.append("따옴표로 인용된 경로가 있어 검사할 수 없습니다")
+        path, is_test = f["path"], any_match(f["path"], rules.get("test_paths", []))
+        if any_match(path, config["forbidden_paths"]):
+            reasons.append(f"수정이 금지된 경로를 변경했습니다: {path}")
+        if f["status"] not in ("A", "M", "D"):
+            reasons.append(f"파일 종류를 바꿨습니다: {path}")
+        if f["mode"] in ("120000", "160000"):
+            reasons.append(f"symlink 또는 submodule 을 추가했습니다: {path}")
         if f["binary"]:
-            reasons.append(f"binary 변경이 있습니다: {f['path']}")
-        if f["deleted"] and any_match(f["old_path"] or f["path"], rules.get("test_paths", [])):
-            reasons.append(f"테스트 파일을 삭제했습니다: {f['old_path'] or f['path']}")
-        if any_match(f["path"], rules.get("test_paths", [])) or any_match(f["old_path"], rules.get("test_paths", [])):
+            reasons.append(f"binary 변경이 있습니다: {path}")
+        if is_test and f["status"] == "D":
+            # A moved file is a deletion here plus an addition elsewhere, so this also covers
+            # moving a test out of the directories the build collects tests from.
+            reasons.append(f"테스트 파일을 삭제하거나 옮겼습니다: {path}")
+        elif is_test:
             # Removing a test passes a failing suite as surely as skipping it does.
             lost = sum(1 for l in f["removed"] if TEST_ANNOTATION.search(l)) - sum(
                 1 for l in f["added"] if TEST_ANNOTATION.search(l)
             )
-            if lost > 0 and not f["deleted"]:
-                reasons.append(f"테스트 메서드를 {lost}개 제거했습니다: {f['path']}")
+            if lost > 0:
+                reasons.append(f"테스트 메서드를 {lost}개 제거했습니다: {path}")
     changed = sum(len(f["added"]) + len(f["removed"]) for f in files)
     if changed > config["max_changed_lines"]:
         reasons.append(f"변경이 {changed}줄로 한도({config['max_changed_lines']}줄)를 넘습니다")
@@ -160,6 +210,15 @@ def check_patch(text, config, rules):
         if hits:
             reasons.append(f"{rule['description']}: {', '.join(hits)}")
     return reasons
+
+
+def check_patch(repo, head, patch_file, config, rules):
+    """(reasons, tree id). The tree id is what a push of this patch must produce."""
+    try:
+        tree, files = applied_changes(repo, head, patch_file)
+    except PatchError as error:
+        return [f"패치를 head 커밋에 적용할 수 없습니다: {error}"], None
+    return check_changes(files, config, rules), tree
 
 
 def clean_summary(text, limit=1500):
@@ -206,6 +265,8 @@ def main():
     p.add_argument("--findings", required=True)
     p.add_argument("--output", required=True)
     c = sub.add_parser("check")
+    c.add_argument("--repo", default=".")
+    c.add_argument("--head", required=True)
     c.add_argument("--patch", required=True)
     c.add_argument("--output", required=True)
     m = sub.add_parser("message")
@@ -226,9 +287,8 @@ def main():
         if result["remediate"]:
             result["evidence"] = evidence(args.findings, result["gate"], config["max_evidence_chars"])
     elif args.command == "check":
-        with open(args.patch, encoding="utf-8", errors="replace") as f:
-            reasons = check_patch(f.read(), config, load("tiers.json"))
-        result = {"accepted": not reasons, "reasons": reasons}
+        reasons, tree = check_patch(args.repo, args.head, args.patch, config, load("tiers.json"))
+        result = {"accepted": not reasons, "reasons": reasons, "tree": tree}
     else:
         with open(args.plan, encoding="utf-8") as f:
             plan_result = json.load(f)

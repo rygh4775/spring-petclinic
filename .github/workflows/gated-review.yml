@@ -498,8 +498,10 @@ jobs:
         id: check
         if: steps.plan.outputs.remediate == 'true'
         run: |
-          python3 "$REVIEW_SCRIPTS/remediation.py" check --patch "$RUNNER_TEMP/remediation/fix.patch" \
-            --output "$RUNNER_TEMP/remediation/check.json"
+          # Judged on what Git makes of the patch when applied to the pull request's head commit.
+          python3 "$REVIEW_SCRIPTS/remediation.py" check --repo "$PWD" --head "$PR_HEAD_SHA" \
+            --patch "$RUNNER_TEMP/remediation/fix.patch" --output "$RUNNER_TEMP/remediation/check.json"
+          echo "tree=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tree"] or "")' "$RUNNER_TEMP/remediation/check.json")" >> "$GITHUB_OUTPUT"
           echo "accepted=$(python3 -c 'import json,sys; print(str(json.load(open(sys.argv[1]))["accepted"]).lower())' "$RUNNER_TEMP/remediation/check.json")" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7.0.2
         if: ${{ always() && steps.plan.outputs.available == 'true' }}
@@ -515,11 +517,13 @@ jobs:
             --pr "$PR_NUMBER" --head "$PR_HEAD_SHA" --state planned
       - name: Push the fix to the pull request branch
         if: steps.check.outputs.accepted == 'true'
+        env:
+          CHECKED_TREE: ${{ steps.check.outputs.tree }}
         run: |
           python3 "$REVIEW_SCRIPTS/remediation.py" message --plan "$RUNNER_TEMP/remediation/plan.json" \
             --requested-by "$PR_AUTHOR" --summary "$RUNNER_TEMP/remediation/summary.txt" > "$RUNNER_TEMP/remediation/message.txt"
           bash "$REVIEW_DIR/remediation/push.sh" "$GITHUB_REPOSITORY" "$PR_HEAD_REF" "$PR_HEAD_SHA" \
-            "$RUNNER_TEMP/remediation/fix.patch" "$RUNNER_TEMP/remediation/message.txt"
+            "$RUNNER_TEMP/remediation/fix.patch" "$RUNNER_TEMP/remediation/message.txt" "$CHECKED_TREE"
       - name: Report that the fix could not be made
         if: ${{ failure() && steps.plan.outputs.available == 'true' }}
         run: |
