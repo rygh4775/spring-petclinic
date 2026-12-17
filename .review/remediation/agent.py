@@ -164,6 +164,9 @@ def main():
 
     summary, stop_reason, usage = run_agent(client, config, session_id, plan, log)
     log(f"agent stopped: {stop_reason}, {usage}")
+    if stop_reason != "end_turn":
+        # Cut off by a limit: whatever is on disk is unfinished work, not a fix.
+        sys.exit(f"The agent did not finish ({stop_reason}); no patch is taken from this session")
 
     patch, err, code = run_command(client, config["harness_arn"], session_id, COLLECT.format(**values), 120)
     if code != 0:

@@ -84,7 +84,8 @@ def parse_patch(text):
     files, current = [], None
     for line in text.splitlines():
         if line.startswith("diff --git "):
-            current = {"path": None, "old_path": None, "deleted": False, "binary": False, "added": [], "removed": []}
+            current = {"path": None, "old_path": None, "deleted": False, "binary": False, "renamed": False,
+                       "quoted": '"' in line, "added": [], "removed": []}
             files.append(current)
         elif current is None:
             continue
@@ -92,11 +93,12 @@ def parse_patch(text):
             current["deleted"] = True
         elif line.startswith(("GIT binary patch", "Binary files ")):
             current["binary"] = True
-        elif line.startswith("rename from "):
-            current["old_path"] = line[len("rename from "):]
-        elif line.startswith("rename to "):
+        elif line.startswith(("rename from ", "copy from ")):
+            current["renamed"] = True
+            current["old_path"] = line.split(" ", 2)[2]
+        elif line.startswith(("rename to ", "copy to ")):
             # A rename without content changes has no ---/+++ lines; this is its only destination.
-            current["path"] = line[len("rename to "):]
+            current["path"] = line.split(" ", 2)[2]
         elif line.startswith("--- "):
             if line.startswith("--- a/"):
                 current["old_path"] = line[6:].rstrip("\t")
@@ -129,6 +131,13 @@ def check_patch(text, config, rules):
         for path in dict.fromkeys(touched):
             if any_match(path, config["forbidden_paths"]):
                 reasons.append(f"수정이 금지된 경로를 변경했습니다: {path}")
+        # A fix has no need to move files, and a move can take a test out of the suite or carry
+        # a file into a protected directory. Quoted paths (non-ASCII or special characters) are
+        # not decoded here, so they cannot be checked against the path rules.
+        if f["renamed"]:
+            reasons.append(f"파일을 옮기거나 복사했습니다: {f['old_path']} → {f['path']}")
+        if f["quoted"]:
+            reasons.append("따옴표로 인용된 경로가 있어 검사할 수 없습니다")
         if f["binary"]:
             reasons.append(f"binary 변경이 있습니다: {f['path']}")
         if f["deleted"] and any_match(f["old_path"] or f["path"], rules.get("test_paths", [])):

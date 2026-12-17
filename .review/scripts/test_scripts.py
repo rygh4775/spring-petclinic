@@ -307,6 +307,16 @@ class RemediationTest(unittest.TestCase):
                 "rename from notes.yml\nrename to .github/workflows/notes.yml\n")
         self.assertTrue(self.check(text))
 
+    def test_moving_a_test_out_of_the_suite_is_rejected(self):
+        text = ("diff --git a/src/test/java/ATests.java b/attic/ATests.java\nsimilarity index 100%\n"
+                "rename from src/test/java/ATests.java\nrename to attic/ATests.java\n")
+        self.assertTrue(self.check(text))
+
+    def test_quoted_path_is_rejected(self):
+        text = ('diff --git "a/x\\355.java" "b/.github/\\355.yml"\nsimilarity index 100%\n'
+                'rename from "x\\355.java"\nrename to ".github/\\355.yml"\n')
+        self.assertTrue(self.check(text))
+
     def test_build_files_are_rejected(self):
         self.assertTrue(self.check(patch("pom.xml", ["<x/>"])))
 

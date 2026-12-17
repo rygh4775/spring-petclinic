@@ -101,19 +101,17 @@ jobs:
           mkdir -p "$RUNNER_TEMP/findings"
 
       # Gates run cheapest and most severe first; the first failure stops the job.
-      # Each gate keeps its output in the findings directory: the remediation job reads the log
-      # of the gate that failed.
+      # The gates the remediation agent may repair (SAST, build, IaC) keep their output in the
+      # findings directory, where the remediation job reads it. It is stored as written, without
+      # the masking the Actions log applies. The secret and dependency gates keep none.
       - name: 'Gate 1: secrets (gitleaks)'
         id: secrets
         run: |
-          set -o pipefail
-          {
           # The ignore list is read from the base branch, never from the pull request.
           gitleaks git --no-banner --redact --log-opts="$BASE_SHA..$HEAD_SHA" --gitleaks-ignore-path "$BASE_DIR" \
             --report-format sarif --report-path "$RUNNER_TEMP/findings/gitleaks-commits.sarif"
           gitleaks dir . --no-banner --redact --gitleaks-ignore-path "$BASE_DIR" \
             --report-format sarif --report-path "$RUNNER_TEMP/findings/gitleaks-tree.sarif"
-          } 2>&1 | tee "$RUNNER_TEMP/findings/gate-secrets.log"
       - name: 'Gate 2: SAST (semgrep, findings introduced by this change)'
         id: sast
         run: |
@@ -134,11 +132,9 @@ jobs:
       - name: 'Gate 4: SCA (trivy, HIGH and CRITICAL)'
         id: sca
         run: |
-          set -o pipefail
           trivy fs --scanners vuln --severity HIGH,CRITICAL --format sarif \
             --output "$RUNNER_TEMP/findings/trivy-sca.sarif" pom.xml
-          trivy fs --scanners vuln --severity HIGH,CRITICAL --exit-code 1 pom.xml \
-            2>&1 | tee "$RUNNER_TEMP/findings/gate-sca.log"
+          trivy fs --scanners vuln --severity HIGH,CRITICAL --exit-code 1 pom.xml
       - name: 'Gate 5: IaC (trivy config, findings introduced by this change)'
         id: iac
         run: |
