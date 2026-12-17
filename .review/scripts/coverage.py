@@ -74,9 +74,13 @@ def admit(base, heads, runs_passed, runs_total):
     line = min((h["line"]["covered"] for h in heads), default=0)
     branch = min((h["branch"]["covered"] for h in heads), default=0)
     delta = {"line": line - base["line"]["covered"], "branch": branch - base["branch"]["covered"]}
-    improved = delta["line"] > 0 or delta["branch"] > 0
+    # One measure has to rise and neither may fall: more lines reached must not hide lost branches.
+    regressed = delta["line"] < 0 or delta["branch"] < 0
+    improved = not regressed and (delta["line"] > 0 or delta["branch"] > 0)
     if not heads:
         reasons.append("커버리지 보고서가 없습니다")
+    elif regressed:
+        reasons.append(f"커버리지가 줄었습니다 (line {delta['line']:+d}, branch {delta['branch']:+d})")
     elif not improved:
         reasons.append(
             f"커버리지가 개선되지 않았습니다 (line {delta['line']:+d}, branch {delta['branch']:+d})"

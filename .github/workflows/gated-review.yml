@@ -18,8 +18,12 @@ concurrency:
   group: gated-review-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
-# Scanner versions are pinned here. The runs-on labels below name the CodeBuild runner project
-# (petclinic-gha-runner); update them if the pipeline moves to another repository.
+# Scanner versions are pinned here. The runs-on labels below name two CodeBuild runner projects;
+# update them if the pipeline moves to another repository.
+#   petclinic-gha-runner  builds and tests the change. Its role can do nothing but run a build.
+#   petclinic-gha-gate    computes verdicts (tier, panel, verification, admission, policy) and
+#                         holds the Bedrock and findings-store permissions. It reads the change
+#                         as data and never builds or runs it.
 env:
   GITLEAKS_VERSION: '8.30.1'
   TRIVY_VERSION: '0.77.0'
@@ -31,7 +35,7 @@ jobs:
     # The runner holds AWS credentials, so only branches of this repository may use it.
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on:
-      - codebuild-petclinic-gha-runner-${{ github.run_id }}-${{ github.run_attempt }}
+      - codebuild-petclinic-gha-gate-${{ github.run_id }}-${{ github.run_attempt }}
     outputs:
       tier: ${{ steps.tier.outputs.tier }}
       test_only: ${{ steps.tier.outputs.test_only }}
@@ -149,7 +153,7 @@ jobs:
       matrix:
         seat: [ correctness, security, operations ]
     runs-on:
-      - codebuild-petclinic-gha-runner-${{ github.run_id }}-${{ github.run_attempt }}
+      - codebuild-petclinic-gha-gate-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -185,7 +189,7 @@ jobs:
     # missing ones are called out instead of being read as a clean review.
     if: ${{ !cancelled() && needs.deterministic-gates.result == 'success' && needs.risk-tier.outputs.tier != 'T1' }}
     runs-on:
-      - codebuild-petclinic-gha-runner-${{ github.run_id }}-${{ github.run_attempt }}
+      - codebuild-petclinic-gha-gate-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -236,14 +240,51 @@ jobs:
   # existing code record what the code does today, so they are admitted like untrusted
   # contributions: they must pass on every repeated run and measurably improve coverage.
   #
-  # Not an isolation boundary: the change's tests run as the user that holds the verdict's inputs.
-  test-admission:
+  # Three jobs, each in its own build container. The change's tests run alone on the build
+  # runner; the base branch is measured separately; the verdict is computed on the gate runner
+  # from the two sets of reports. The reports of the change are still written by the change.
+  admission-runs:
     needs: [ risk-tier, deterministic-gates ]
     if: needs.risk-tier.outputs.test_only == 'true' && needs.deterministic-gates.result == 'success'
     runs-on:
       - codebuild-petclinic-gha-runner-${{ github.run_id }}-${{ github.run_attempt }}
     env:
       RUNS: 3
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6.3.0
+        with:
+          java-version: '17'
+          distribution: 'corretto'
+          cache: maven
+      - name: Run the suite repeatedly with the change
+        run: |
+          mkdir -p "$RUNNER_TEMP/admission"
+          passed=0
+          for i in $(seq 1 "$RUNS"); do
+            if ./mvnw -B -q clean verify; then
+              passed=$((passed + 1))
+              cp target/site/jacoco/jacoco.xml "$RUNNER_TEMP/admission/head-$i.xml"
+            else
+              echo "::warning::Run $i of $RUNS failed"
+            fi
+          done
+          echo "$passed $RUNS" > "$RUNNER_TEMP/admission/runs.txt"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: admission-head
+          path: ${{ runner.temp }}/admission/
+          if-no-files-found: ignore
+
+  admission-base:
+    needs: [ risk-tier, deterministic-gates ]
+    if: needs.risk-tier.outputs.test_only == 'true' && needs.deterministic-gates.result == 'success'
+    runs-on:
+      - codebuild-petclinic-gha-runner-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -264,39 +305,58 @@ jobs:
           else
             bash .review/scripts/resolve_refs.sh
           fi
-      - name: Run the suite repeatedly with the change
-        run: |
-          mkdir -p "$RUNNER_TEMP/admission"
-          passed=0
-          for i in $(seq 1 "$RUNS"); do
-            if ./mvnw -B -q clean verify; then
-              passed=$((passed + 1))
-              cp target/site/jacoco/jacoco.xml "$RUNNER_TEMP/admission/head-$i.xml"
-            else
-              echo "::warning::Run $i of $RUNS failed"
-            fi
-          done
-          echo "RUNS_PASSED=$passed" >> "$GITHUB_ENV"
       - name: Measure coverage of the base branch
         run: |
-          # Measured after the change's tests have run, from a base worktree put back to the
-          # base commit, so files those tests left behind are not what the verdict is read from.
-          git -C "$BASE_DIR" reset -q --hard "$BASE_SHA"
-          git -C "$BASE_DIR" clean -q -fdx
           (cd "$BASE_DIR" && ./mvnw -B -q clean verify)
+          mkdir -p "$RUNNER_TEMP/admission"
           cp "$BASE_DIR/target/site/jacoco/jacoco.xml" "$RUNNER_TEMP/admission/base.xml"
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: admission-base
+          path: ${{ runner.temp }}/admission/base.xml
+
+  test-admission:
+    needs: [ risk-tier, deterministic-gates, admission-runs, admission-base ]
+    if: ${{ !cancelled() && needs.risk-tier.outputs.test_only == 'true' && needs.deterministic-gates.result == 'success' }}
+    runs-on:
+      - codebuild-petclinic-gha-gate-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Resolve base and trusted scripts
+        run: |
+          # Pipeline scripts come from the base branch whenever it has them, so a pull request
+          # cannot replace the code that judges it. HEAD is the merge commit; HEAD^1 is the base.
+          git worktree add --detach "$RUNNER_TEMP/base" HEAD^1 >/dev/null
+          if [ -f "$RUNNER_TEMP/base/.review/scripts/resolve_refs.sh" ]; then
+            bash "$RUNNER_TEMP/base/.review/scripts/resolve_refs.sh"
+          else
+            bash .review/scripts/resolve_refs.sh
+          fi
+      - uses: actions/download-artifact@v8.0.2
+        continue-on-error: true
+        with:
+          name: admission-head
+          path: ${{ runner.temp }}/admission
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: admission-base
+          path: ${{ runner.temp }}/admission
       - name: Decide admission
         run: |
           shopt -s nullglob
-          python3 "$REVIEW_SCRIPTS/coverage.py" admit --base "$RUNNER_TEMP/admission/base.xml" \
-            --head "$RUNNER_TEMP"/admission/head-*.xml --runs-passed "$RUNS_PASSED" --runs-total "$RUNS" \
-            --output "$RUNNER_TEMP/admission/admission.json"
+          # The head artifact comes from the job that ran the change, so nothing in it is
+          # trusted: the base report is downloaded over it and the verdict is written elsewhere.
+          mkdir -p "$RUNNER_TEMP/verdict"
+          cd "$RUNNER_TEMP/admission"
+          read -r passed total < runs.txt || { passed=0; total=3; }
+          python3 "$REVIEW_SCRIPTS/coverage.py" admit --base base.xml --head head-*.xml \
+            --runs-passed "$passed" --runs-total "$total" --output "$RUNNER_TEMP/verdict/admission.json"
       - uses: actions/upload-artifact@v7.0.2
-        if: always()
         with:
           name: test-admission
-          path: ${{ runner.temp }}/admission/admission.json
-          if-no-files-found: ignore
+          path: ${{ runner.temp }}/verdict/admission.json
 
   # The merge gate. Applies the policy in .review/policy to the tier, the size of the change and
   # the verified findings, reports the decision on the pull request and fails when it blocks.
@@ -310,7 +370,7 @@ jobs:
       contents: read
       pull-requests: write
     runs-on:
-      - codebuild-petclinic-gha-runner-${{ github.run_id }}-${{ github.run_attempt }}
+      - codebuild-petclinic-gha-gate-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
