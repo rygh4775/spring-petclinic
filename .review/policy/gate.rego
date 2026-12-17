@@ -89,17 +89,24 @@ generated_tests if {
 	input.provenance.agent_authored
 }
 
+# Only an explicit `admitted: true` counts. A missing artifact reaches the policy as JSON null,
+# which is a defined value, so the rules test the positive case and deny everything else.
+admission_granted if input.test_admission.admitted == true
+
+admission_reported if is_boolean(input.test_admission.admitted)
+
 deny contains msg if {
 	generated_tests
-	not input.test_admission
+	not admission_reported
 	msg := "에이전트가 생성한 테스트 변경인데 테스트 승인 검사(test-admission) 결과가 없습니다"
 }
 
 deny contains msg if {
 	generated_tests
-	input.test_admission
-	not input.test_admission.admitted
-	msg := sprintf("생성된 테스트가 승인 기준을 통과하지 못했습니다: %v", [concat("; ", input.test_admission.reasons)])
+	admission_reported
+	not admission_granted
+	reasons := object.get(input.test_admission, "reasons", [])
+	msg := sprintf("생성된 테스트가 승인 기준을 통과하지 못했습니다: %v", [concat("; ", reasons)])
 }
 
 # --- warn: shown to the reviewer, never blocks ---------------------------------------------

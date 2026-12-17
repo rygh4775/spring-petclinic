@@ -126,6 +126,23 @@ test_generated_tests_without_admission_result_block if {
 	not d.allow
 }
 
+# policy_gate.py writes `"test_admission": null` when the artifact is missing.
+test_generated_tests_with_null_admission_block if {
+	d := gate.decision with input as object.union(base, object.union(agent_tests, {"test_admission": null}))
+	not d.allow
+	count(d.deny) == 1
+}
+
+test_generated_tests_with_incomplete_admission_block if {
+	d := gate.decision with input as object.union(base, object.union(agent_tests, {"test_admission": {"reasons": []}}))
+	not d.allow
+}
+
+test_rejected_admission_without_reasons_blocks if {
+	d := gate.decision with input as object.union(base, object.union(agent_tests, {"test_admission": {"admitted": false}}))
+	not d.allow
+}
+
 test_generated_tests_that_do_not_improve_coverage_block if {
 	a := {"test_admission": {"admitted": false, "reasons": ["커버리지가 개선되지 않았습니다"], "delta": {"line": 0, "branch": 0}}}
 	d := gate.decision with input as object.union(base, object.union(agent_tests, a))

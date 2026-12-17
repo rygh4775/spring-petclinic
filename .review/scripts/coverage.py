@@ -62,9 +62,14 @@ def read(path):
 def admit(base, heads, runs_passed, runs_total):
     """Pure decision: coverage of the base, coverage of each head run, and how many runs passed."""
     reasons = []
-    reliable = runs_total > 0 and runs_passed == runs_total
-    if not reliable:
+    all_passed = runs_total > 0 and runs_passed == runs_total
+    if not all_passed:
         reasons.append(f"반복 실행 {runs_total}회 중 {runs_passed}회만 통과했습니다")
+    # Every run must be backed by its own report, or the weakest run is not known.
+    all_reported = len(heads) == runs_total
+    if heads and not all_reported:
+        reasons.append(f"반복 실행 {runs_total}회에 커버리지 보고서가 {len(heads)}개입니다")
+    reliable = all_passed and all_reported
     # Judge on the weakest run, so a test that only sometimes reaches new code does not count.
     line = min((h["line"]["covered"] for h in heads), default=0)
     branch = min((h["branch"]["covered"] for h in heads), default=0)

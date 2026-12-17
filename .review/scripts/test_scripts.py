@@ -117,6 +117,11 @@ class CoverageTest(unittest.TestCase):
         result = coverage.admit(cov(100, 20), [cov(104, 21), cov(100, 20), cov(104, 21)], 3, 3)
         self.assertFalse(result["admitted"])
 
+    def test_fewer_reports_than_runs_is_rejected(self):
+        result = coverage.admit(cov(100, 20), [cov(104, 21)], 3, 3)
+        self.assertFalse(result["admitted"])
+        self.assertIn("보고서가 1개", result["reasons"][0])
+
     def test_no_reports_is_rejected(self):
         self.assertFalse(coverage.admit(cov(100, 20), [], 0, 3)["admitted"])
 

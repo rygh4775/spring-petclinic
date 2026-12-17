@@ -235,9 +235,12 @@ jobs:
   # Admission check for changes that only add or change tests. Tests an agent generates against
   # existing code record what the code does today, so they are admitted like untrusted
   # contributions: they must pass on every repeated run and measurably improve coverage.
+  #
+  # The change's tests run as the same user that holds the reports and the verdict script, so
+  # this job is not an isolation boundary; it runs only after the scanners have passed.
   test-admission:
-    needs: [ risk-tier ]
-    if: needs.risk-tier.outputs.test_only == 'true'
+    needs: [ risk-tier, deterministic-gates ]
+    if: needs.risk-tier.outputs.test_only == 'true' && needs.deterministic-gates.result == 'success'
     runs-on:
       - codebuild-petclinic-gha-runner-${{ github.run_id }}-${{ github.run_attempt }}
     env:
@@ -262,13 +265,9 @@ jobs:
           else
             bash .review/scripts/resolve_refs.sh
           fi
-      - name: Measure coverage of the base branch
-        run: |
-          mkdir -p "$RUNNER_TEMP/admission"
-          (cd "$BASE_DIR" && ./mvnw -B -q clean verify)
-          cp "$BASE_DIR/target/site/jacoco/jacoco.xml" "$RUNNER_TEMP/admission/base.xml"
       - name: Run the suite repeatedly with the change
         run: |
+          mkdir -p "$RUNNER_TEMP/admission"
           passed=0
           for i in $(seq 1 "$RUNS"); do
             if ./mvnw -B -q clean verify; then
@@ -279,6 +278,15 @@ jobs:
             fi
           done
           echo "RUNS_PASSED=$passed" >> "$GITHUB_ENV"
+      - name: Measure coverage of the base branch
+        run: |
+          # Measured after the change's tests have run, from a base worktree put back to the
+          # base commit, so files those tests left behind are not what the verdict is read from.
+          # A test that leaves a process running is not contained; see the comment on this job.
+          git -C "$BASE_DIR" reset -q --hard "$BASE_SHA"
+          git -C "$BASE_DIR" clean -q -fdx
+          (cd "$BASE_DIR" && ./mvnw -B -q clean verify)
+          cp "$BASE_DIR/target/site/jacoco/jacoco.xml" "$RUNNER_TEMP/admission/base.xml"
       - name: Decide admission
         run: |
           shopt -s nullglob
