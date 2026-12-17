@@ -2,6 +2,7 @@
 # Stage 1: deterministic risk tier + deterministic gates (secrets, SAST, build, SCA, IaC).
 # Stage 2: AI review panel (one build per seat) and two-stage verification.
 # Stage 3: deterministic policy gate (Open Policy Agent) on tier, change size and verified findings.
+# Stage 5: admission check for test-only changes (repeated runs and a coverage delta).
 # Design: https://aws.amazon.com/blogs/devops/building-a-gated-review-pipeline-for-ai-coding-agents-on-aws/
 
 name: Gated review
@@ -33,6 +34,7 @@ jobs:
       - codebuild-petclinic-gha-runner-${{ github.run_id }}-${{ github.run_attempt }}
     outputs:
       tier: ${{ steps.tier.outputs.tier }}
+      test_only: ${{ steps.tier.outputs.test_only }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -56,6 +58,8 @@ jobs:
           python3 "$REVIEW_SCRIPTS/risk_tier.py" --base "$BASE_SHA" --head "$HEAD_SHA" --output "$RUNNER_TEMP/tier.json"
           tier="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tier"])' "$RUNNER_TEMP/tier.json")"
           echo "tier=$tier" >> "$GITHUB_OUTPUT"
+          test_only="$(python3 -c 'import json,sys; print(str(bool(json.load(open(sys.argv[1])).get("test_only"))).lower())' "$RUNNER_TEMP/tier.json")"
+          echo "test_only=$test_only" >> "$GITHUB_OUTPUT"
           {
             echo "## 위험 티어: $tier"
             python3 -c 'import json,sys; [print("- " + r) for r in json.load(open(sys.argv[1]))["reasons"]]' "$RUNNER_TEMP/tier.json"
@@ -228,11 +232,71 @@ jobs:
           aws s3 cp --recursive "$RUNNER_TEMP/verified" "$prefix/"
           aws s3 cp --recursive "$RUNNER_TEMP/panel" "$prefix/seats/"
 
+  # Admission check for changes that only add or change tests. Tests an agent generates against
+  # existing code record what the code does today, so they are admitted like untrusted
+  # contributions: they must pass on every repeated run and measurably improve coverage.
+  test-admission:
+    needs: [ risk-tier ]
+    if: needs.risk-tier.outputs.test_only == 'true'
+    runs-on:
+      - codebuild-petclinic-gha-runner-${{ github.run_id }}-${{ github.run_attempt }}
+    env:
+      RUNS: 3
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6.3.0
+        with:
+          java-version: '17'
+          distribution: 'corretto'
+          cache: maven
+      - name: Resolve base and trusted scripts
+        run: |
+          # Pipeline scripts come from the base branch whenever it has them, so a pull request
+          # cannot replace the code that judges it. HEAD is the merge commit; HEAD^1 is the base.
+          git worktree add --detach "$RUNNER_TEMP/base" HEAD^1 >/dev/null
+          if [ -f "$RUNNER_TEMP/base/.review/scripts/resolve_refs.sh" ]; then
+            bash "$RUNNER_TEMP/base/.review/scripts/resolve_refs.sh"
+          else
+            bash .review/scripts/resolve_refs.sh
+          fi
+      - name: Measure coverage of the base branch
+        run: |
+          mkdir -p "$RUNNER_TEMP/admission"
+          (cd "$BASE_DIR" && ./mvnw -B -q clean verify)
+          cp "$BASE_DIR/target/site/jacoco/jacoco.xml" "$RUNNER_TEMP/admission/base.xml"
+      - name: Run the suite repeatedly with the change
+        run: |
+          passed=0
+          for i in $(seq 1 "$RUNS"); do
+            if ./mvnw -B -q clean verify; then
+              passed=$((passed + 1))
+              cp target/site/jacoco/jacoco.xml "$RUNNER_TEMP/admission/head-$i.xml"
+            else
+              echo "::warning::Run $i of $RUNS failed"
+            fi
+          done
+          echo "RUNS_PASSED=$passed" >> "$GITHUB_ENV"
+      - name: Decide admission
+        run: |
+          shopt -s nullglob
+          python3 "$REVIEW_SCRIPTS/coverage.py" admit --base "$RUNNER_TEMP/admission/base.xml" \
+            --head "$RUNNER_TEMP"/admission/head-*.xml --runs-passed "$RUNS_PASSED" --runs-total "$RUNS" \
+            --output "$RUNNER_TEMP/admission/admission.json"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: test-admission
+          path: ${{ runner.temp }}/admission/admission.json
+          if-no-files-found: ignore
+
   # The merge gate. Applies the policy in .review/policy to the tier, the size of the change and
   # the verified findings, reports the decision on the pull request and fails when it blocks.
   # It runs whatever happened upstream, so the comment always describes the current commit.
   policy-gate:
-    needs: [ risk-tier, deterministic-gates, verify-findings ]
+    needs: [ risk-tier, deterministic-gates, verify-findings, test-admission ]
     # Not conditional on the tier job: if that fails, the gate must fail too, not be skipped,
     # because a skipped job satisfies a required status check.
     if: ${{ !cancelled() && github.event.pull_request.head.repo.full_name == github.repository }}
@@ -277,6 +341,12 @@ jobs:
         with:
           name: verified-findings
           path: ${{ runner.temp }}/verified
+      - uses: actions/download-artifact@v8.0.2
+        # Present only for test-only changes.
+        continue-on-error: true
+        with:
+          name: test-admission
+          path: ${{ runner.temp }}/admission
       - name: Install Open Policy Agent and test the policy
         run: |
           bash "$GATE_ROOT/scripts/install_opa.sh" "$RUNNER_TEMP/bin" "$GATE_ROOT/policy"
@@ -286,9 +356,15 @@ jobs:
         env:
           GATES_RESULT: ${{ needs.deterministic-gates.result }}
         run: |
+          # The gate script comes from the base branch; pass the admission result only once the
+          # base branch's script knows the option.
+          extra=()
+          if grep -q -- '--admission' "$GATE_ROOT/scripts/policy_gate.py"; then
+            extra=(--admission "$RUNNER_TEMP/admission/admission.json")
+          fi
           python3 "$GATE_ROOT/scripts/policy_gate.py" evaluate --repo "$PWD" --base "$BASE_SHA" --head "$HEAD_SHA" \
             --tier-file "$RUNNER_TEMP/tier/tier.json" --gates-result "$GATES_RESULT" \
-            --policy "$GATE_ROOT/policy" --verified "$RUNNER_TEMP/verified" --output "$RUNNER_TEMP/gate"
+            --policy "$GATE_ROOT/policy" --verified "$RUNNER_TEMP/verified" --output "$RUNNER_TEMP/gate" "${extra[@]}"
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:

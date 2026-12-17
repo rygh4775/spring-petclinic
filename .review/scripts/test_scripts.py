@@ -10,6 +10,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.dont_write_bytecode = True
 
+import coverage  # noqa: E402
 import provenance  # noqa: E402
 import risk_tier  # noqa: E402
 import sarif_new  # noqa: E402
@@ -81,8 +82,42 @@ class RiskTierTest(unittest.TestCase):
         for path in [".gitleaks.toml", ".gitleaksignore", ".semgrepignore", ".trivyignore", ".trivyignore.yaml"]:
             self.assertEqual(tier([("A", path)])["tier"], "T3", path)
 
+    def test_test_only_change_is_flagged(self):
+        self.assertTrue(tier([("A", "src/test/java/NewTests.java")])["test_only"])
+        self.assertFalse(tier([("A", "src/test/java/NewTests.java"), ("M", "src/main/java/A.java")])["test_only"])
+        self.assertFalse(tier([("D", "src/test/java/OldTests.java")])["test_only"])
+        self.assertFalse(tier([])["test_only"])
+
     def test_empty_change(self):
         self.assertEqual(tier([])["tier"], "T1")
+
+
+def cov(line, branch):
+    return {"line": {"covered": line, "missed": 10}, "branch": {"covered": branch, "missed": 5}}
+
+
+class CoverageTest(unittest.TestCase):
+    def test_improving_reliable_tests_are_admitted(self):
+        result = coverage.admit(cov(100, 20), [cov(104, 21)] * 3, 3, 3)
+        self.assertTrue(result["admitted"])
+        self.assertEqual(result["delta"], {"line": 4, "branch": 1})
+
+    def test_no_improvement_is_rejected(self):
+        result = coverage.admit(cov(100, 20), [cov(100, 20)] * 3, 3, 3)
+        self.assertFalse(result["admitted"])
+        self.assertTrue(result["reliable"])
+
+    def test_flaky_tests_are_rejected(self):
+        result = coverage.admit(cov(100, 20), [cov(104, 21)] * 2, 2, 3)
+        self.assertFalse(result["admitted"])
+        self.assertFalse(result["reliable"])
+
+    def test_weakest_run_decides(self):
+        result = coverage.admit(cov(100, 20), [cov(104, 21), cov(100, 20), cov(104, 21)], 3, 3)
+        self.assertFalse(result["admitted"])
+
+    def test_no_reports_is_rejected(self):
+        self.assertFalse(coverage.admit(cov(100, 20), [], 0, 3)["admitted"])
 
 
 class ProvenanceTest(unittest.TestCase):

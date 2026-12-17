@@ -81,6 +81,27 @@ deny contains msg if {
 	)
 }
 
+# Tests an agent generates against existing code join the regression suite only if they pass
+# on every repeated run and measurably improve coverage. Whether the behaviour they assert is
+# correct is still a human judgment.
+generated_tests if {
+	input.test_only
+	input.provenance.agent_authored
+}
+
+deny contains msg if {
+	generated_tests
+	not input.test_admission
+	msg := "에이전트가 생성한 테스트 변경인데 테스트 승인 검사(test-admission) 결과가 없습니다"
+}
+
+deny contains msg if {
+	generated_tests
+	input.test_admission
+	not input.test_admission.admitted
+	msg := sprintf("생성된 테스트가 승인 기준을 통과하지 못했습니다: %v", [concat("; ", input.test_admission.reasons)])
+}
+
 # --- warn: shown to the reviewer, never blocks ---------------------------------------------
 
 warn contains msg if {
@@ -97,6 +118,15 @@ warn contains msg if {
 warn contains msg if {
 	count(verified("minor")) > 0
 	msg := sprintf("검증된 minor 발견 사항이 %d건 있습니다", [count(verified("minor"))])
+}
+
+warn contains msg if {
+	generated_tests
+	input.test_admission.admitted
+	msg := sprintf(
+		"생성된 테스트가 커버리지를 개선했습니다 (line %+d, branch %+d). 테스트가 단언하는 동작이 올바른지는 사람이 확인해야 합니다",
+		[input.test_admission.delta.line, input.test_admission.delta.branch],
+	)
 }
 
 # --- decision --------------------------------------------------------------------------------

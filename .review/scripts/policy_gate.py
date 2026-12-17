@@ -61,6 +61,13 @@ def load_findings(verified_dir):
     return True, findings, report.get("missing_seats", [])
 
 
+def load_json(path):
+    if not path or not os.path.isfile(path):
+        return None
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
 def standards_version(policy_dir):
     """Version of the standards that ship next to the policy (.review/standards/VERSION)."""
     path = os.path.join(policy_dir, "..", "standards", "VERSION")
@@ -87,6 +94,8 @@ def build_input(args):
         "missing_seats": missing_seats,
         "change": change_size(args.repo, args.base, args.head),
         "provenance": provenance.read(args.repo, args.base, args.head),
+        "test_only": bool(tier.get("test_only")),
+        "test_admission": load_json(args.admission),
         "findings": findings,
     }
 
@@ -111,6 +120,7 @@ def evaluate(args):
         "policy_version": review.get("version", ""),
         "standards_version": standards_version(args.policy),
         "provenance": policy_input["provenance"],
+        "test_admission": policy_input["test_admission"],
         "base": args.base,
         "head": args.head,
     }
@@ -147,6 +157,7 @@ def main():
     e.add_argument("--policy", required=True)
     e.add_argument("--output", required=True)
     e.add_argument("--verified")
+    e.add_argument("--admission", help="admission.json from the test admission job, if it ran")
     f = sub.add_parser("enforce")
     f.add_argument("--gate", required=True)
     args = parser.parse_args()
