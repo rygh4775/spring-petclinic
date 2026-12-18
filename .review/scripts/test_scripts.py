@@ -13,6 +13,7 @@ sys.path.insert(0, HERE)
 sys.dont_write_bytecode = True
 
 import coverage  # noqa: E402
+import metrics  # noqa: E402
 import provenance  # noqa: E402
 import remediation  # noqa: E402
 import risk_tier  # noqa: E402
@@ -252,6 +253,65 @@ REMEDIATION = remediation.load("remediation/remediation.json")
 
 TEST_FILE = "src/test/java/ATests.java"
 SOURCE_FILE = "src/main/java/A.java"
+
+
+class MetricsTest(unittest.TestCase):
+    KEY = {"commit_sha": "abc", "run_id": "1-1", "pr": 7, "recorded_at": "2026-12-18 00:00:00"}
+
+    @staticmethod
+    def result(seat, status, also=()):
+        return {
+            "message": {"text": "제목\n둘째 줄"},
+            "locations": [{"physicalLocation": {"artifactLocation": {"uri": "A.java"}, "region": {"startLine": 3}}}],
+            "properties": {"seat": seat, "severity": "important", "origin": "introduced",
+                           "verification": {"status": status, "verdict": "valid", "confidence": 0.8},
+                           "also_reported_by": [{"seat": other} for other in also]},
+        }
+
+    def build(self):
+        gate = {"decision": {"allow": False, "tier": "T3", "changed_lines": 40, "deny": ["사유"],
+                             "summary": {"important": 1, "minor": 0, "needs_human": 1}},
+                "enforce": True, "provenance": {"agent_authored": True, "complete": True, "agents": ["Claude Code"]}}
+        gate_input = {"gates_result": "success", "panel_ran": True,
+                      "change": {"files": 2, "lines_added": 30, "lines_deleted": 10}}
+        report = {"seats": [{"seat": "correctness", "model": "m", "usage": {"inputTokens": 10, "outputTokens": 2,
+                                                                          "cacheReadInputTokens": 5}},
+                            {"seat": "security", "model": "m", "usage": {}}],
+                  "counts": {"reported": 4}, "rejected": [self.result("security", "rejected")]}
+        verified = {"runs": [{"results": [self.result("correctness", "verified", ["security"]),
+                                          self.result("correctness", "needs_human")]}]}
+        return metrics.build(gate, gate_input, report, verified, self.KEY)
+
+    def test_run_record_carries_the_decision_and_the_change_size(self):
+        run, _, _ = self.build()
+        self.assertEqual((run["commit_sha"], run["tier"], run["allowed"], run["deny"]), ("abc", "T3", False, ["사유"]))
+        self.assertEqual((run["files_changed"], run["changed_lines"], run["reported"]), (2, 40, 4))
+        self.assertTrue(run["agent_authored"])
+
+    def test_finding_shared_by_seats_counts_for_each_of_them(self):
+        _, seats, findings = self.build()
+        self.assertEqual([f["status"] for f in findings], ["verified", "needs_human", "rejected"])
+        self.assertEqual(findings[0]["title"], "제목 둘째 줄")
+        by_seat = {seat["seat"]: seat for seat in seats}
+        self.assertEqual((by_seat["correctness"]["reported"], by_seat["correctness"]["accepted"]), (2, 1))
+        self.assertEqual((by_seat["security"]["reported"], by_seat["security"]["accepted"],
+                          by_seat["security"]["rejected"]), (2, 1, 1))
+        self.assertEqual(by_seat["correctness"]["input_tokens"], 15)
+
+    def test_run_without_panel_or_decision_still_gives_a_run_record(self):
+        run, seats, findings = metrics.build(None, None, None, None, self.KEY)
+        self.assertEqual((run["tier"], run["deny"], seats, findings), (None, [], [], []))
+
+    def test_records_are_written_one_per_line(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "findings.json")
+            metrics.write_lines(path, self.build()[2])
+            with open(path, encoding="utf-8") as f:
+                lines = f.read().splitlines()
+            self.assertEqual(len(lines), 3)
+            self.assertEqual(json.loads(lines[0])["file"], "A.java")
+            metrics.write_lines(os.path.join(tmp, "seats.json"), [])
+            self.assertFalse(os.path.exists(os.path.join(tmp, "seats.json")))
 
 
 class PatchRepo:
