@@ -70,12 +70,16 @@ def plan(status, attempts, config):
 def evidence(findings_dir, gate, limit):
     """The failing gate's log, cut to its tail. It is output of untrusted code; callers pass it as data."""
     path = os.path.join(findings_dir, f"gate-{gate}.log")
-    findings = sarif_findings(findings_dir, gate)
+    # The limit covers the scanner findings and the log together.
+    findings = sarif_findings(findings_dir, gate)[: limit // 2]
+    limit -= len(findings)
     if not os.path.isfile(path):
         return findings
-    with open(path, encoding="utf-8", errors="replace") as f:
-        text = f.read()
-    limit = max(limit - len(findings), limit // 2)
+    with open(path, "rb") as f:
+        # Only the tail is used, so only the tail is read (4 bytes is the longest UTF-8 character).
+        f.seek(0, os.SEEK_END)
+        f.seek(max(0, f.tell() - 4 * limit - 4096))
+        text = f.read().decode("utf-8", errors="replace")
     # ANSI colour codes and other control characters carry nothing the agent needs.
     text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", text)
     text = "".join(ch for ch in text if ch in "\n\t" or ord(ch) >= 32)
@@ -148,7 +152,8 @@ def applied_changes(repo, head, patch_file):
         env = {**os.environ, "GIT_INDEX_FILE": os.path.join(scratch, "index")}
 
         def git(*args):
-            done = subprocess.run(["git", "-C", repo, "-c", "core.quotePath=false", *args], env=env,
+            # Paths read back from Git are passed on as literal names, never as glob pathspecs.
+            done = subprocess.run(["git", "-C", repo, "--literal-pathspecs", "-c", "core.quotePath=false", *args], env=env,
                                   capture_output=True, text=True, errors="replace")
             if done.returncode != 0:
                 raise PatchError(done.stderr.strip()[-400:] or f"git {args[0]} failed")

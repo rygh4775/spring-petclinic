@@ -384,6 +384,14 @@ class RemediationTest(unittest.TestCase):
         added, removed = remediation.parse_hunks("@@ -1,2 +1,2 @@\n--- a/x\n-b\n+++ b/y\n+c\n")
         self.assertEqual((added, removed), (["++ b/y", "c"], ["-- a/x", "b"]))
 
+    def test_file_name_with_glob_characters_is_read_literally(self):
+        def change(r):
+            r.write("x[1].txt", "one\n")
+            r.write("x1.txt", "a\nb\nc\n")
+
+        _, files = remediation.applied_changes(self.repo.root, self.repo.head, self.repo.patch(change))
+        self.assertEqual({f["path"]: f["added"] for f in files}, {"x[1].txt": ["one"], "x1.txt": ["a", "b", "c"]})
+
     def test_suppression_is_rejected(self):
         self.assertTrue(self.check(lambda r: r.write(SOURCE_FILE, 'class A {\n\t@SuppressWarnings("all")\n\tint a=1;\n}\n')))
 
@@ -416,6 +424,12 @@ class RemediationTest(unittest.TestCase):
                 json.dump(sarif, f)
             self.assertIn("java.sqli at src/A.java:7: tainted query", remediation.evidence(d, "sast", 1000))
             self.assertEqual(remediation.evidence(d, "build", 1000), "")
+            with open(os.path.join(d, "gate-sast.log"), "w", encoding="utf-8") as f:
+                f.write("x" * 5000 + "END")
+            for limit in (40, 200, 1000):
+                text = remediation.evidence(d, "sast", limit)
+                self.assertLessEqual(len(text), limit + len("[... 앞부분 생략 ...]\n"))
+                self.assertTrue(text.endswith("END"))
 
     def test_commit_message_carries_provenance(self):
         plan = remediation.plan({"build": {"outcome": "failure"}}, 0, REMEDIATION)
