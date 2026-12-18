@@ -119,6 +119,11 @@ class CoverageTest(unittest.TestCase):
         result = coverage.admit(cov(100, 20), [cov(104, 21), cov(100, 20), cov(104, 21)], 3, 3)
         self.assertFalse(result["admitted"])
 
+    def test_gain_in_one_measure_does_not_offset_loss_in_the_other(self):
+        result = coverage.admit(cov(100, 20), [cov(101, 5)] * 3, 3, 3)
+        self.assertFalse(result["admitted"])
+        self.assertIn("줄었습니다", result["reasons"][0])
+
     def test_fewer_reports_than_runs_is_rejected(self):
         result = coverage.admit(cov(100, 20), [cov(104, 21)], 3, 3)
         self.assertFalse(result["admitted"])
