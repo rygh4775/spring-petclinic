@@ -1,0 +1,54 @@
+{
+  "_comment": "Remediation agent for failed deterministic gates. The agent runs in an Amazon Bedrock AgentCore Harness session with no credentials for the repository; it only produces a patch. The runner checks the patch against the limits below and pushes it through the CodeConnections connection.",
+  "region": "us-east-1",
+  "harness_arn": "arn:aws:bedrock-agentcore:us-east-1:427978331970:harness/petclinic_remediation-72S66gdrai",
+  "connection_arn": "arn:aws:codeconnections:us-east-1:427978331970:connection/05818608-a926-4803-b513-41f4691e36d7",
+  "agent": "petclinic-remediation-agent",
+  "model": "us.anthropic.claude-sonnet-5-5",
+  "max_attempts": 2,
+  "max_iterations": 60,
+  "max_tokens": 40000,
+  "timeout_seconds": 900,
+  "max_evidence_chars": 24000,
+  "max_changed_lines": 200,
+  "remediable_gates": [
+    "sast",
+    "build",
+    "iac"
+  ],
+  "gates": {
+    "secrets": "secret 검사 (gitleaks)",
+    "sast": "SAST (Semgrep)",
+    "build": "format · lint · compile · test (Maven)",
+    "sca": "SCA (Trivy)",
+    "iac": "IaC (Trivy config)"
+  },
+  "forbidden_paths": [
+    ".github/*",
+    ".review/*",
+    ".kiro/*",
+    ".gitleaks.toml",
+    ".gitleaksignore",
+    ".semgrepignore",
+    ".semgrep*",
+    ".trivyignore*",
+    "trivy.yaml",
+    "CLAUDE.md",
+    "AGENTS.md",
+    ".mvn/*",
+    "mvnw",
+    "mvnw.cmd",
+    "src/checkstyle/*",
+    "pom.xml",
+    "build.gradle",
+    "settings.gradle",
+    "gradle.properties",
+    "gradle/*",
+    "gradlew",
+    "gradlew.bat"
+  ],
+  "rejected_escalations": [
+    "suppression-added",
+    "test-skipped"
+  ]
+}

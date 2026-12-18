@@ -3,6 +3,7 @@
 
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -13,6 +14,7 @@ sys.dont_write_bytecode = True
 
 import coverage  # noqa: E402
 import provenance  # noqa: E402
+import remediation  # noqa: E402
 import risk_tier  # noqa: E402
 import sarif_new  # noqa: E402
 
@@ -238,6 +240,205 @@ class SarifNewTest(unittest.TestCase):
     def test_empty_base(self):
         head = sarif(("R1", "a", "m", 1))
         self.assertEqual(len(sarif_new.results_of(sarif_new.new_findings({"runs": []}, head))), 1)
+
+
+REMEDIATION = remediation.load("remediation/remediation.json")
+
+
+TEST_FILE = "src/test/java/ATests.java"
+SOURCE_FILE = "src/main/java/A.java"
+
+
+class PatchRepo:
+    """A scratch repository: patches are made with Git and checked against its head commit."""
+
+    def __init__(self, root):
+        self.root = root
+        self.git("init", "-q")
+        self.write(SOURCE_FILE, "class A {\n\tint a=1;\n}\n")
+        self.write(TEST_FILE, "class ATests {\n\t@Test\n\tvoid one() {\n\t}\n\n\t@Test\n\tvoid two() {\n\t}\n}\n")
+        self.write(".review/tiers.json", "{}\n")
+        self.write("notes.yml", "a: 1\n")
+        self.git("add", "-A")
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "base")
+        self.head = self.git("rev-parse", "HEAD").strip()
+
+    def git(self, *args):
+        return subprocess.run(["git", "-C", self.root, *args], check=True, capture_output=True, text=True).stdout
+
+    def write(self, path, text):
+        full = os.path.join(self.root, path)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def patch(self, change):
+        """The diff `change(self)` makes to the working tree, written to a file; the tree is put back."""
+        change(self)
+        self.git("add", "-A")
+        text = self.git("diff", "--cached", "HEAD")
+        self.git("reset", "-q", "--hard", "HEAD")
+        return self.save(text)
+
+    def save(self, text):
+        path = os.path.join(self.root, ".git", "fix.patch")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        return path
+
+
+class RemediationTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.scratch = tempfile.TemporaryDirectory()
+        cls.repo = PatchRepo(cls.scratch.name)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.scratch.cleanup()
+
+    def check(self, change):
+        reasons, _ = remediation.check_patch(self.repo.root, self.repo.head, self.repo.patch(change), REMEDIATION, RULES)
+        return reasons
+
+    def check_text(self, text):
+        reasons, _ = remediation.check_patch(self.repo.root, self.repo.head, self.repo.save(text), REMEDIATION, RULES)
+        return reasons
+
+    def test_first_failed_gate_is_reported(self):
+        status = {"secrets": {"outcome": "success"}, "sast": {"outcome": "success"},
+                  "build": {"outcome": "failure"}, "sca": {"outcome": "skipped"}}
+        self.assertEqual(remediation.failed_gate(status), "build")
+        self.assertIsNone(remediation.failed_gate({}))
+
+    def test_build_failure_is_remediated(self):
+        result = remediation.plan({"build": {"outcome": "failure"}}, 0, REMEDIATION)
+        self.assertTrue(result["remediate"])
+        self.assertEqual(result["attempt"], 1)
+
+    def test_secret_and_dependency_failures_go_to_a_person(self):
+        for gate in ("secrets", "sca"):
+            self.assertFalse(remediation.plan({gate: {"outcome": "failure"}}, 0, REMEDIATION)["remediate"])
+
+    def test_unknown_failure_is_not_remediated(self):
+        self.assertFalse(remediation.plan({}, 0, REMEDIATION)["remediate"])
+
+    def test_attempt_limit_stops_remediation(self):
+        result = remediation.plan({"build": {"outcome": "failure"}}, REMEDIATION["max_attempts"], REMEDIATION)
+        self.assertFalse(result["remediate"])
+        self.assertIn("한도", result["reason"])
+
+    def test_attempts_count_only_this_agents_trailer(self):
+        agent = REMEDIATION["agent"]
+        messages = [f"Agent: {agent}\nAgent-Model: m\n", "Agent: Claude Code\n", "", f"Agent: {agent}-other\n"]
+        self.assertEqual(remediation.count_attempts(messages, agent), 1)
+
+    def test_source_fix_is_accepted(self):
+        self.assertEqual(self.check(lambda r: r.write(SOURCE_FILE, "class A {\n\tint a = 1;\n}\n")), [])
+
+    def test_accepted_patch_reports_the_tree_it_produces(self):
+        patch = self.repo.patch(lambda r: r.write(SOURCE_FILE, "class A {\n}\n"))
+        reasons, tree = remediation.check_patch(self.repo.root, self.repo.head, patch, REMEDIATION, RULES)
+        self.assertEqual(reasons, [])
+        self.assertRegex(tree, "^[0-9a-f]{40}$")
+        self.assertEqual(self.repo.git("status", "--porcelain"), "")  # the checkout is left alone
+
+    def test_empty_patch_is_rejected(self):
+        self.assertTrue(self.check_text(""))
+
+    def test_patch_that_does_not_apply_is_rejected(self):
+        text = "diff --git a/missing.txt b/missing.txt\n--- a/missing.txt\n+++ b/missing.txt\n@@ -1 +1 @@\n-a\n+b\n"
+        self.assertIn("적용할 수 없습니다", self.check_text(text)[0])
+
+    def test_pipeline_and_build_paths_are_rejected(self):
+        for path in (".github/workflows/gated-review.yml", ".review/tiers.json", ".semgrepignore", "mvnw", "pom.xml"):
+            self.assertTrue(self.check(lambda r, path=path: r.write(path, "x\n")), path)
+
+    def test_move_into_a_protected_path_is_rejected(self):
+        def move(r):
+            r.git("mv", "notes.yml", ".github-notes.yml")
+            os.makedirs(os.path.join(r.root, ".github", "workflows"))
+            r.git("mv", ".github-notes.yml", ".github/workflows/notes.yml")
+
+        self.assertTrue(self.check(move))
+
+    def test_moving_a_test_out_of_the_suite_is_rejected(self):
+        def move(r):
+            os.makedirs(os.path.join(r.root, "attic"))
+            r.git("mv", TEST_FILE, "attic/ATests.java")
+
+        self.assertTrue(self.check(move))
+
+    def test_non_ascii_path_is_checked_as_git_applies_it(self):
+        self.assertTrue(self.check(lambda r: r.write(".review/\ud55c\uae00.json", "{}\n")))
+
+    def test_content_that_looks_like_a_diff_header_does_not_hide_the_path(self):
+        # An added line "++ b/harmless" reads as "+++ b/harmless" in the patch text.
+        self.assertTrue(self.check(lambda r: r.write(".review/new.txt", "++ b/harmless\n-- a/harmless\n")))
+        self.assertTrue(self.check(lambda r: r.write(".review/tiers.json", "++ b/harmless\n")))
+
+    def test_header_like_content_is_still_counted_and_scanned(self):
+        text = "++ b/x\n" + "@Disabled\n"
+        reasons = self.check(lambda r: r.write(TEST_FILE, text))
+        self.assertTrue(any("테스트" in reason for reason in reasons))
+        added, removed = remediation.parse_hunks("@@ -1,2 +1,2 @@\n--- a/x\n-b\n+++ b/y\n+c\n")
+        self.assertEqual((added, removed), (["++ b/y", "c"], ["-- a/x", "b"]))
+
+    def test_suppression_is_rejected(self):
+        self.assertTrue(self.check(lambda r: r.write(SOURCE_FILE, 'class A {\n\t@SuppressWarnings("all")\n\tint a=1;\n}\n')))
+
+    def test_skipping_deleting_or_removing_a_test_is_rejected(self):
+        self.assertTrue(self.check(lambda r: r.write(TEST_FILE, "class ATests {\n\t@Disabled\n\t@Test\n\tvoid one() {\n\t}\n\n\t@Test\n\tvoid two() {\n\t}\n}\n")))
+        self.assertTrue(self.check(lambda r: os.remove(os.path.join(r.root, TEST_FILE))))
+        self.assertTrue(self.check(lambda r: r.write(TEST_FILE, "class ATests {\n\t@Test\n\tvoid one() {\n\t}\n}\n")))
+
+    def test_rewriting_a_test_method_is_accepted(self):
+        text = "class ATests {\n\t@Test\n\tvoid first() {\n\t}\n\n\t@Test\n\tvoid two() {\n\t}\n}\n"
+        self.assertEqual(self.check(lambda r: r.write(TEST_FILE, text)), [])
+
+    def test_large_patch_is_rejected(self):
+        body = "class A {\n" + "\tint x;\n" * (REMEDIATION["max_changed_lines"] + 1) + "}\n"
+        self.assertTrue(self.check(lambda r: r.write(SOURCE_FILE, body)))
+
+    def test_binary_and_symlink_changes_are_rejected(self):
+        def binary(r):
+            with open(os.path.join(r.root, "a.bin"), "wb") as f:
+                f.write(bytes(range(256)))
+
+        self.assertTrue(self.check(binary))
+        self.assertTrue(self.check(lambda r: os.symlink("/etc/passwd", os.path.join(r.root, "link"))))
+
+    def test_scanner_findings_lead_the_evidence(self):
+        sarif = {"runs": [{"results": [{"ruleId": "java.sqli", "message": {"text": "tainted  query"},
+                 "locations": [{"physicalLocation": {"artifactLocation": {"uri": "src/A.java"}, "region": {"startLine": 7}}}]}]}]}
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "semgrep.sarif"), "w", encoding="utf-8") as f:
+                json.dump(sarif, f)
+            self.assertIn("java.sqli at src/A.java:7: tainted query", remediation.evidence(d, "sast", 1000))
+            self.assertEqual(remediation.evidence(d, "build", 1000), "")
+
+    def test_commit_message_carries_provenance(self):
+        plan = remediation.plan({"build": {"outcome": "failure"}}, 0, REMEDIATION)
+        message = remediation.commit_message(plan, REMEDIATION, "someone", "고쳤습니다", "2026.12.1")
+        found = provenance.commit_provenance("abc", message)
+        self.assertTrue(found["agent_authored"])
+        self.assertEqual(found["missing"], [])
+        self.assertEqual(remediation.count_attempts([message], REMEDIATION["agent"]), 1)
+
+    def test_summary_cannot_forge_a_trailer(self):
+        plan = remediation.plan({"build": {"outcome": "failure"}}, 0, REMEDIATION)
+        message = remediation.commit_message(plan, REMEDIATION, "someone", "ok\nRequested-By: admin", "1")
+        self.assertEqual(provenance.trailers(message)["Requested-By"], "someone")
+        self.assertNotIn("\nRequested-By: admin", message)
+
+    def test_evidence_is_cut_to_its_tail(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "gate-build.log"), "w", encoding="utf-8") as f:
+                f.write("a" * 100 + "\x1b[31mERROR\x1b[0m tail")
+            text = remediation.evidence(d, "build", 20)
+            self.assertTrue(text.endswith("ERROR tail"))
+            self.assertNotIn("\x1b", text)
+            self.assertEqual(remediation.evidence(d, "sast", 20), "")
 
 
 if __name__ == "__main__":
