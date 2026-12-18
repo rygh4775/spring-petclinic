@@ -430,14 +430,17 @@ jobs:
             "s3://$FINDINGS_BUCKET/findings/$PR_HEAD_SHA/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/gate/"
       # The stored files are indented JSON, which Amazon Athena cannot read. The same facts go
       # under findings/_metrics/ as one record per line; .review/metrics/ has the tables and queries.
+      # It runs even when the decision could not be produced, so that run is still counted, and
+      # its own failure never changes the result of this required check.
       - name: Store metrics records in Amazon S3
-        if: vars.FINDINGS_BUCKET != ''
+        if: ${{ !cancelled() && vars.FINDINGS_BUCKET != '' }}
+        continue-on-error: true
         env:
           FINDINGS_BUCKET: ${{ vars.FINDINGS_BUCKET }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          [ -f "$GATE_ROOT/scripts/metrics.py" ] || exit 0
+          [ -f "${GATE_ROOT:-}/scripts/metrics.py" ] || exit 0
           run="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           python3 "$GATE_ROOT/scripts/metrics.py" --gate "$RUNNER_TEMP/gate" --verified "$RUNNER_TEMP/verified" \
             --commit "$PR_HEAD_SHA" --run "$run" --pr "$PR_NUMBER" --output "$RUNNER_TEMP/metrics"

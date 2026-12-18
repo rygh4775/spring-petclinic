@@ -122,8 +122,10 @@ def build(gate, gate_input, report, verified, key):
 
 
 def write_lines(path, records):
-    """One compact JSON object per line. An empty list writes no file: Athena reads none as no rows."""
+    """One compact JSON object per line. An empty list leaves no file: Athena reads none as no rows."""
     if not records:
+        if os.path.exists(path):
+            os.remove(path)
         return
     with open(path, "w", encoding="utf-8") as f:
         for record in records:

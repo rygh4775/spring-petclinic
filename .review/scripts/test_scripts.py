@@ -310,8 +310,9 @@ class MetricsTest(unittest.TestCase):
                 lines = f.read().splitlines()
             self.assertEqual(len(lines), 3)
             self.assertEqual(json.loads(lines[0])["file"], "A.java")
-            metrics.write_lines(os.path.join(tmp, "seats.json"), [])
-            self.assertFalse(os.path.exists(os.path.join(tmp, "seats.json")))
+            # An empty result must not leave an earlier run's records behind.
+            metrics.write_lines(path, [])
+            self.assertFalse(os.path.exists(path))
 
 
 class PatchRepo:
