@@ -437,10 +437,11 @@ jobs:
   # against fixed limits and pushes it as a commit with provenance trailers. The new commit
   # runs the whole pipeline again and still needs human review.
   #
-  # It waits for the policy gate so the blocked decision for this commit is reported first:
-  # the push starts a new run, which cancels this one.
+  # It starts as soon as the gates fail, alongside the policy gate. The policy gate takes seconds
+  # and the agent minutes, so the blocked decision for this commit is normally reported before
+  # the push starts a new run and cancels this one; that order is not guaranteed.
   remediate:
-    needs: [ deterministic-gates, policy-gate ]
+    needs: [ deterministic-gates ]
     if: ${{ !cancelled() && needs.deterministic-gates.result == 'failure' && github.event.pull_request.head.repo.full_name == github.repository }}
     permissions:
       contents: read
