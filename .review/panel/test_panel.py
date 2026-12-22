@@ -236,6 +236,8 @@ class OpsAgentTest(unittest.TestCase):
         self.assertEqual(len(self.convert(self.risk(), self.risk(), limit=1)[0]), 1)
 
     def test_risks_without_a_usable_location_are_skipped(self):
+        blank = dict(self.LINES, **{"b.txt": ["", "x"]})
+        self.assertEqual(ops_agent.to_findings({"risks": [self.risk(filePath="b.txt", startLine=1)]}, blank.get, 12), ([], ["important"]))
         bad = [self.risk(filePath=None), self.risk(filePath="missing.java"), self.risk(startLine=99), self.risk(startLine=None)]
         findings, skipped = self.convert(*bad, self.risk(startLine=None, severity="low"))
         self.assertEqual((findings, skipped), ([], ["important"] * 4 + ["minor"]))
@@ -261,6 +263,8 @@ class OpsAgentTest(unittest.TestCase):
         located = dict(branch_only, risks=[{"codeLocation": f"[A.java:L3](https://github.com/o/r/blob/{sha}/src/A.java#L3)"}])
         self.assertEqual(ops_agent.reviewed_commits(located), {sha})
         self.assertIsNone(ops_agent.final_report([]))
+        self.assertNotIn("Request Permissions", ops_agent.REVIEWED)
+        self.assertNotIn("Insufficient Data", ops_agent.REVIEWED)
 
     def test_task_asks_for_a_static_review_of_the_commit_range(self):
         description = json.loads(ops_agent.task_description("o/r", "b" * 40, "a" * 40))["agentInput"]

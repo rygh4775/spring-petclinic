@@ -8,7 +8,8 @@ quote is copied from the reviewed commit; the verification job then anchors and 
 any other finding. It never approves or blocks.
 
 The seat fails, and the workflow then runs the model-backed operations seat instead, when the
-review does not finish in time, names a commit other than the one requested, or reports a
+review does not finish in time, ends without a recommendation about the change (for example
+for lack of permissions or data), names a commit other than the one requested, or reports a
 critical or high risk that cannot be tied to a line of the reviewed commit.
 
 Usage: ops_agent.py --seat operations --repo <checkout> --base <sha> --head <sha>
@@ -29,7 +30,7 @@ REPORTS = ("release_analysis_report", "evidence_based_risk_analysis_report")  # 
 DONE = {"COMPLETED", "FAILED", "TIMED_OUT", "CANCELED"}
 IMPORTANT = {"critical", "high"}
 MAX_QUOTE_LINES = 5
-ACTIONS = {"BLOCK", "Deploy with Caution", "Standard Deployment", "Request Permissions", "Insufficient Data"}
+REVIEWED = {"BLOCK", "Deploy with Caution", "Standard Deployment"}  # recommended actions of a review that ran
 
 
 def task_description(repository, base, head):
@@ -67,12 +68,13 @@ def reviewed_commits(report):
 def to_findings(report, lines_of, limit):
     """Convert the report's risks into findings. lines_of(path) returns the file's lines at the
     reviewed commit, or None. Returns (findings, skipped): skipped lists the severity of each
-    risk that has no usable location, because such a risk cannot be anchored or judged."""
+    risk that has no usable location (no file, no such line, or a blank line), because such a
+    risk cannot be anchored or judged."""
     findings, skipped = [], []
     for risk in report.get("risks") or []:
         path, start = risk.get("filePath"), risk.get("startLine")
         lines = lines_of(path) if path and isinstance(start, int) else None
-        if not lines or not 1 <= start <= len(lines):
+        if not lines or not 1 <= start <= len(lines) or not lines[start - 1].strip():
             skipped.append("important" if (risk.get("severity") or "").lower() in IMPORTANT else "minor")
             continue
         end = min(max(start, risk.get("endLine") or start), start + MAX_QUOTE_LINES - 1, len(lines))
@@ -163,6 +165,11 @@ def main():
     if report is None:
         print("The review finished without a report", file=sys.stderr)
         return 1
+    action = report.get("recommendedAction")
+    if action not in REVIEWED:
+        # "Request Permissions", "Insufficient Data" or an unknown value: the change was not reviewed.
+        print("The review did not reach a recommendation about the change", file=sys.stderr)
+        return 1
     if reviewed_commits(report) - {base, head}:
         # The request named commits, so a report about another commit is not a review of this change.
         print("The review report refers to a commit that was not requested", file=sys.stderr)
@@ -179,7 +186,6 @@ def main():
         # A serious risk that cannot be shown at a line would vanish from the panel's result.
         print("The review reported a critical or high risk without a usable location", file=sys.stderr)
         return 1
-    action = report.get("recommendedAction") if report.get("recommendedAction") in ACTIONS else "unrecognised"
     results = [common.sarif_result(f, args.seat, MODEL) for f in findings]
     common.write_json(
         args.output,
