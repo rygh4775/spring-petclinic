@@ -13,6 +13,7 @@
       "models": ["us.anthropic.claude-sonnet-5-5", "us.openai.gpt-6.2-sol"]
     },
     "operations": {
+      "_comment": "Run by AWS Ops Agent (ops_agent.py) when the workflow has an agent space; the prompt and models below are the fallback when that review fails.",
       "prompt": "prompts/operations.md",
       "models": ["us.anthropic.claude-sonnet-5-5", "us.openai.gpt-6.2-sol"]
     }

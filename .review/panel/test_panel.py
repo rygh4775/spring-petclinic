@@ -2,6 +2,7 @@
 """Unit tests for the deterministic parts of the review panel. Run inside the panel environment:
 python .review/panel/test_panel.py"""
 
+import json
 import os
 import sys
 import tempfile
@@ -12,6 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import comment  # noqa: E402
 import common  # noqa: E402
+import ops_agent  # noqa: E402
 import verify  # noqa: E402
 
 FILE = "src/A.java"
@@ -204,6 +206,67 @@ class PanelTest(unittest.TestCase):
         body = comment.build_body(None, report, [r] * 30, "o/r")
         self.assertLessEqual(len(body), comment.MAX_BODY)
         self.assertIn("생략", body)
+
+
+class OpsAgentTest(unittest.TestCase):
+    LINES = {FILE: CONTENT.splitlines()}
+
+    def risk(self, **overrides):
+        return {"title": "t", "description": "d", "severity": "critical", "filePath": FILE, "startLine": 3, "endLine": 3, **overrides}
+
+    def convert(self, *risks, limit=12):
+        return ops_agent.to_findings({"risks": list(risks)}, self.LINES.get, limit)
+
+    def test_risk_becomes_a_finding_that_anchors(self):
+        findings, skipped = self.convert(self.risk(suggestedFix="fix"))
+        self.assertEqual(skipped, [])
+        self.assertEqual(findings[0]["quoted_code"], "\t\treturn p - 1;")
+        self.assertEqual((findings[0]["severity"], findings[0]["suggestion"]), ("important", "fix"))
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, "src"))
+            with open(os.path.join(tmp, FILE), "w", encoding="utf-8") as f:
+                f.write(CONTENT)
+            sarif = common.sarif_result(findings[0], "operations", ops_agent.MODEL)
+            self.assertEqual(verify.anchor(common.RepoReader(tmp), sarif), (True, "anchored"))
+        self.assertEqual(common.model_family(ops_agent.MODEL), ops_agent.MODEL)
+
+    def test_severity_mapping_and_order(self):
+        findings, _ = self.convert(self.risk(severity="low"), self.risk(severity="HIGH", startLine=2), self.risk(severity=None))
+        self.assertEqual([f["severity"] for f in findings], ["important", "minor", "minor"])
+        self.assertEqual(len(self.convert(self.risk(), self.risk(), limit=1)[0]), 1)
+
+    def test_risks_without_a_usable_location_are_skipped(self):
+        bad = [self.risk(filePath=None), self.risk(filePath="missing.java"), self.risk(startLine=99), self.risk(startLine=None)]
+        findings, skipped = self.convert(*bad)
+        self.assertEqual((findings, len(skipped)), ([], 4))
+
+    def test_quote_is_capped_and_stays_inside_the_file(self):
+        findings, _ = self.convert(self.risk(startLine=1, endLine=400), self.risk(startLine=5, endLine=2))
+        self.assertEqual((findings[0]["end_line"], findings[1]["end_line"]), (5, 5))
+
+    def test_final_report_is_preferred_and_commit_is_read(self):
+        def record(kind, action):
+            link = "[9966371](https://github.com/o/r/commit/996637175ed6e6a1adf29fb63e018cd4bfd260b6)"
+            report = {"recommendedAction": action, "revisions": {"toRevision": {"revision": link}}}
+            return {"recordType": kind, "content": json.dumps({"type": kind, "report": report})}
+
+        records = [record("evidence_based_risk_analysis_report", "BLOCK"), {"recordType": "agent_message", "content": "{}"}]
+        self.assertEqual(ops_agent.final_report(records)["recommendedAction"], "BLOCK")
+        report = ops_agent.final_report(records + [record("release_analysis_report", "Standard Deployment")])
+        self.assertEqual(report["recommendedAction"], "Standard Deployment")
+        sha = "996637175ed6e6a1adf29fb63e018cd4bfd260b6"
+        self.assertEqual(ops_agent.reviewed_commits(report), {sha})
+        branch_only = {"revisions": {"toRevision": {"revision": "[feature](https://github.com/o/r/tree/feature)"}}}
+        self.assertEqual(ops_agent.reviewed_commits(branch_only), set())
+        located = dict(branch_only, risks=[{"codeLocation": f"[A.java:L3](https://github.com/o/r/blob/{sha}/src/A.java#L3)"}])
+        self.assertEqual(ops_agent.reviewed_commits(located), {sha})
+        self.assertIsNone(ops_agent.final_report([]))
+
+    def test_task_asks_for_a_static_review_of_the_branch(self):
+        description = json.loads(ops_agent.task_description("o/r", "feature", "main"))["agentInput"]
+        self.assertEqual(description["content"]["githubPrContent"], [{"repository": "o/r", "headBranch": "feature", "base": "main"}])
+        self.assertEqual(description["metadata"]["reviewDepth"], "static-analysis")
+
 
 if __name__ == "__main__":
     unittest.main()
