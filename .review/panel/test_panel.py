@@ -237,8 +237,8 @@ class OpsAgentTest(unittest.TestCase):
 
     def test_risks_without_a_usable_location_are_skipped(self):
         bad = [self.risk(filePath=None), self.risk(filePath="missing.java"), self.risk(startLine=99), self.risk(startLine=None)]
-        findings, skipped = self.convert(*bad)
-        self.assertEqual((findings, len(skipped)), ([], 4))
+        findings, skipped = self.convert(*bad, self.risk(startLine=None, severity="low"))
+        self.assertEqual((findings, skipped), ([], ["important"] * 4 + ["minor"]))
 
     def test_quote_is_capped_and_stays_inside_the_file(self):
         findings, _ = self.convert(self.risk(startLine=1, endLine=400), self.risk(startLine=5, endLine=2))
@@ -262,10 +262,18 @@ class OpsAgentTest(unittest.TestCase):
         self.assertEqual(ops_agent.reviewed_commits(located), {sha})
         self.assertIsNone(ops_agent.final_report([]))
 
-    def test_task_asks_for_a_static_review_of_the_branch(self):
-        description = json.loads(ops_agent.task_description("o/r", "feature", "main"))["agentInput"]
-        self.assertEqual(description["content"]["githubPrContent"], [{"repository": "o/r", "headBranch": "feature", "base": "main"}])
+    def test_task_asks_for_a_static_review_of_the_commit_range(self):
+        description = json.loads(ops_agent.task_description("o/r", "b" * 40, "a" * 40))["agentInput"]
+        self.assertEqual(description["content"]["githubPrContent"], [{"repository": "o/r", "headBranch": "a" * 40, "base": "b" * 40}])
         self.assertEqual(description["metadata"]["reviewDepth"], "static-analysis")
+
+    def test_review_is_abandoned_at_the_deadline(self):
+        class Client:
+            def create_backlog_task(self, **kwargs):
+                return {"task": {"taskId": "t", "status": "IN_PROGRESS"}}
+
+        with self.assertRaises(TimeoutError):
+            ops_agent.run_review(Client(), "space", "{}", "title", deadline=0)
 
 
 if __name__ == "__main__":

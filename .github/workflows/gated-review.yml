@@ -195,18 +195,14 @@ jobs:
         env:
           SEAT: ${{ matrix.seat }}
           OPS_AGENT_SPACE_ID: ${{ vars.OPS_AGENT_SPACE_ID }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
-          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
           # The operations seat is AWS Ops Agent (Code Change Risk Analysis) when an agent space is
-          # configured. If that review fails or times out, the model-backed seat runs instead, so
-          # an outage of the agent does not block every pull request.
+          # configured. If that review fails, times out or cannot be used, the model-backed seat
+          # runs instead, so an outage of the agent does not block every pull request.
           if [ "$SEAT" = operations ] && [ -n "$OPS_AGENT_SPACE_ID" ] && [ -f "$REVIEW_DIR/panel/ops_agent.py" ]; then
             if "$PANEL_PYTHON" "$REVIEW_DIR/panel/ops_agent.py" --seat "$SEAT" --repo "$PWD" \
-                --head-commit "$PR_HEAD_SHA" --repository "$GITHUB_REPOSITORY" --head-branch "$PR_HEAD_REF" \
-                --base-branch "$PR_BASE_REF" --agent-space "$OPS_AGENT_SPACE_ID" \
-                --output "$RUNNER_TEMP/panel/$SEAT.sarif"; then
+                --base "$BASE_SHA" --head "$HEAD_SHA" --repository "$GITHUB_REPOSITORY" \
+                --agent-space "$OPS_AGENT_SPACE_ID" --output "$RUNNER_TEMP/panel/$SEAT.sarif"; then
               exit 0
             fi
             echo "::warning::AWS Ops Agent did not return a review; running the model-backed operations seat"
