@@ -253,7 +253,8 @@ class HarnessSeatTest(unittest.TestCase):
             f.write(CONTENT)
         os.chmod(os.path.join(self.repo, FILE), 0o755)
         os.symlink(FILE, os.path.join(self.repo, "link"))
-        open(os.path.join(self.repo.encode(), b"\xff.txt"), "w").close()  # a name that is not UTF-8
+        for name in (b"\xff.txt", b"\\xff.txt"):  # a name that is not UTF-8, and one that looks like its escaped form
+            os.close(os.open(os.path.join(self.repo.encode(), name), os.O_CREAT))
         with open(os.path.join(self.repo, ".gitattributes"), "w", encoding="utf-8") as f:
             f.write("src export-ignore\n")  # must not hide the file from the seat
         git = ["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@example.com"]
@@ -273,7 +274,7 @@ class HarnessSeatTest(unittest.TestCase):
         with mock.patch.object(harness, "CHUNK", 64):  # several upload commands even for a small snapshot
             client, (result, usage) = self.review((json.dumps({"findings": [self.FINDING]}), "end_turn"))
         with open(os.path.join(self.session, "repo", "link"), encoding="utf-8") as f:
-            self.assertEqual(f.read(), CONTENT)  # a commit that exists only in the runner's checkout
+            self.assertEqual((f.read(), len(os.listdir(os.path.join(self.session, "repo")))), (CONTENT, 5))  # a commit only the runner has
         self.assertTrue(os.path.islink(os.path.join(self.session, "repo", "link")) and os.access(os.path.join(self.session, "repo", FILE), os.X_OK))
         self.assertEqual(result.findings[0].file, FILE)
         self.assertEqual(usage, {"inputTokens": 10, "outputTokens": 5, "tool_calls": 1})

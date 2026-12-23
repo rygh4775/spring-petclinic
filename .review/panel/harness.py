@@ -1,10 +1,9 @@
 """Client for the review panel's Amazon Bedrock AgentCore Harness.
 
 A seat runs as one harness session: an isolated microVM whose role can call the model and
-nothing else. The session is prepared without the model: the runner uploads a snapshot of the
-commit under review, so the seat reads exactly the files the runner checked out and the session
-needs neither the repository's history nor a credential for it. Then the agent loop runs there
-with a shell and a file reader. The seat can read the code but cannot change the pull request.
+nothing else. The runner prepares it without the model, uploading a snapshot of the commit under
+review, so the session needs neither the repository's history nor a credential for it. Then the
+agent loop runs there with a shell and a file reader: it can read the code, not change the pull request.
 """
 
 import base64
@@ -79,8 +78,8 @@ def snapshot(repo, sha):
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
         for entry in git("ls-tree", "-r", "-z", sha).split(b"\0"):
-            if b" blob " in entry.split(b"\t")[0]:  # not a submodule
-                info = zipfile.ZipInfo(entry.split(b"\t", 1)[1].decode("utf-8", "backslashreplace"))  # Git allows any bytes in a name
+            if b" blob " in entry.split(b"\t")[0]:  # not a submodule. Git allows any bytes in a name: escape, keeping names distinct
+                info = zipfile.ZipInfo(entry.split(b"\t", 1)[1].replace(b"\\", b"\\\\").decode("utf-8", "backslashreplace"))
                 info.external_attr = int(entry.split()[0], 8) << 16  # the Git mode: executable bit, symbolic link
                 archive.writestr(info, git("cat-file", "blob", entry.split()[2].decode()), zipfile.ZIP_DEFLATED)
     if buffer.tell() > MAX_ARCHIVE_BYTES:
