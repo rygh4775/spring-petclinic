@@ -322,6 +322,26 @@ class HarnessSeatTest(unittest.TestCase):
         self.assertLessEqual({"agentRuntimeArn", "runtimeSessionId", "body"}, set(command))
         self.assertLessEqual({"command", "timeout"}, set(command["body"].members))
 
+    def test_judge_runs_without_tools_in_its_own_session_and_avoids_the_seat_model_family(self):
+        config = dict(self.CONFIG, judge={"models": ["us.openai.gpt-6.2-sol", "us.anthropic.claude-sonnet-5-5"], "max_tokens": 2000, "timeout_seconds": 120})
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, "src"))
+            with open(os.path.join(tmp, FILE), "w", encoding="utf-8") as f:
+                f.write(CONTENT)
+            reader = common.RepoReader(tmp)
+            verdicts = []
+            client = FakeAgentCore([('{"verdict": "valid", "confidence": 0.9, "reason": "r"}', "end_turn")] * 2, self.session)
+            for finding_model in ("us.openai.gpt-6.2-sol", "us.anthropic.claude-sonnet-5-5"):
+                finding = common.sarif_result(self.FINDING, "security", finding_model)
+                verdicts.append(verify.judge(client, finding, reader, "diff", config))
+        self.assertEqual([v["judge_model"] for v in verdicts], ["us.anthropic.claude-sonnet-5-5", "us.openai.gpt-6.2-sol"])
+        self.assertEqual((verdicts[0]["verdict"], verdicts[0]["confidence"]), ("valid", 0.9))
+        first, second = (call for _, call in client.calls)
+        self.assertEqual([kind for kind, _ in client.calls], ["invoke", "invoke"])
+        self.assertNotEqual(first["runtimeSessionId"], second["runtimeSessionId"])
+        self.assertEqual((first["allowedTools"], first["maxIterations"], first["maxTokens"]), ([], 1, 2000))
+        self.assertIn("return p - 1;", first["messages"][0]["content"][0]["text"])
+
     def test_only_a_whole_json_object_is_accepted(self):
         self.assertEqual(harness.json_object(' {"findings": []} '), {"findings": []})
         for text in ('Here it is: {"findings": []}', "", "[1]", '{"findings": []} trailing'):
