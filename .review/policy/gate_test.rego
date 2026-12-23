@@ -70,6 +70,11 @@ test_missing_review_agent_blocks if {
 	not d.allow
 }
 
+test_input_without_the_missing_list_blocks if {
+	d := gate.decision with input as object.remove(base, ["missing_review_agents"])
+	not d.allow
+}
+
 test_failed_gates_block_even_t1 if {
 	d := gate.decision with input as object.union(base, {"tier": "T1", "panel_ran": false, "gates_result": "failure"})
 	not d.allow

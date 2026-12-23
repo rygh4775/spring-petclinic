@@ -66,6 +66,8 @@ def build(gate, gate_input, report, verified, key):
     admission = gate.get("test_admission") or gate_input.get("test_admission")
     summary = decision.get("summary") or {}
 
+    if report and "review_agents" not in report:
+        print("::warning::metrics: report.json is not in this version's format, so the review agent records are missing")
     findings = []
     for run in (verified or {}).get("runs", []):
         findings += [finding_record(result) for result in run.get("results", [])]

@@ -175,6 +175,8 @@ def main():
         with open(path, encoding="utf-8") as f:
             for run in json.load(f).get("runs", []):
                 review_agents.append(run.get("properties", {}))
+                if "review_agent" not in review_agents[-1]:  # not this version's format: do not count it as missing
+                    raise SystemExit(f"{os.path.basename(path)} does not name its review agent")
                 raw.extend(run.get("results", []))
 
     discarded, anchored = [], []
