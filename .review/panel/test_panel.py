@@ -305,13 +305,13 @@ class HarnessSeatTest(unittest.TestCase):
         # A failure in any preparation step, a corrupted upload, and a commit id that is not one.
         for fail_on in ("mkdir -p", "printf %s", "unzip -q"):
             with self.assertRaises(SystemExit):
-                self.review(('{"findings": []}', "end_turn"), fail_on=fail_on)
+                self.review(fail_on=fail_on)  # no reply is scripted: a model call would fail the test
         client = FakeAgentCore([], self.session)
         with mock.patch.object(hashlib, "sha256", lambda data: hashlib.md5(data)), self.assertRaises(RuntimeError):
             harness.checkout(client, "arn:h", "s", self.archive)
         self.assertNotIn("invoke", [kind for kind, _ in client.calls])
-        for sha in ("main", self.sha + "\n", "HEAD; rm -rf /"):
-            with self.assertRaises(ValueError):
+        for sha in ("main", self.sha + "\n", "HEAD; rm -rf /", self.sha):  # the last one is too large for the patched limit
+            with mock.patch.object(harness, "MAX_SNAPSHOT_BYTES", 9), self.assertRaises(ValueError):
                 harness.snapshot(self.repo, sha)
 
     def test_installed_sdk_has_the_operations_and_parameters_the_client_sends(self):

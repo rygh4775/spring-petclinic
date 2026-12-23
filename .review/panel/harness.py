@@ -18,7 +18,7 @@ import zipfile
 WORK = "/tmp/work/repo"
 ARCHIVE = "/tmp/work/snapshot.zip"
 CHUNK = 60000  # characters of base64 per command; the service accepts commands up to 65536 characters
-MAX_ARCHIVE_BYTES = 20_000_000
+MAX_SNAPSHOT_BYTES = 20_000_000  # of the files, before compression: what the runner reads and the session unpacks
 
 # One command per line and no && lists, so `set -e` stops at the first failure. Both can run twice: the SDK may resend a request.
 PREPARE = """set -eu
@@ -75,15 +75,15 @@ def snapshot(repo, sha):
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise ValueError(f"unexpected commit id: {sha}")
     git = lambda *args: subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True).stdout
+    entries = [e.split(b"\t", 1) for e in git("ls-tree", "-r", "-l", "-z", sha).split(b"\0") if b" blob " in e]  # no submodules
+    if sum(int(meta.split()[3]) for meta, _ in entries) > MAX_SNAPSHOT_BYTES:  # checked before any file is read
+        raise ValueError(f"the files of the commit are larger than {MAX_SNAPSHOT_BYTES} bytes")
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-        for entry in git("ls-tree", "-r", "-z", sha).split(b"\0"):
-            if b" blob " in entry.split(b"\t")[0]:  # not a submodule. Git allows any bytes in a name: escape, keeping names distinct
-                info = zipfile.ZipInfo(entry.split(b"\t", 1)[1].replace(b"\\", b"\\\\").decode("utf-8", "backslashreplace"))
-                info.external_attr = int(entry.split()[0], 8) << 16  # the Git mode: executable bit, symbolic link
-                archive.writestr(info, git("cat-file", "blob", entry.split()[2].decode()), zipfile.ZIP_DEFLATED)
-    if buffer.tell() > MAX_ARCHIVE_BYTES:
-        raise ValueError(f"the snapshot is larger than {MAX_ARCHIVE_BYTES} bytes")
+        for meta, name in entries:
+            info = zipfile.ZipInfo(name.replace(b"\\", b"\\\\").decode("utf-8", "backslashreplace"))  # any bytes are a valid Git name; names stay distinct
+            info.external_attr = int(meta.split()[0], 8) << 16  # the Git mode: executable bit, symbolic link
+            archive.writestr(info, git("cat-file", "blob", meta.split()[2].decode()), zipfile.ZIP_DEFLATED)
     return buffer.getvalue()
 
 
