@@ -74,7 +74,7 @@ deny contains msg if {
 deny contains msg if {
 	limits.panel_required
 	input.panel_ran
-	not input.missing_review_agents
+	not is_array(object.get(input, "missing_review_agents", null))
 	msg := "정책 입력에 누락된 리뷰 에이전트 목록이 없습니다. 이 버전의 형식이 아닙니다"
 }
 
