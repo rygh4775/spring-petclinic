@@ -4,7 +4,7 @@
   "max_diff_chars": 60000,
   "max_findings_per_seat": 12,
   "harness": {
-    "_comment": "Amazon Bedrock AgentCore Harness that runs the seats. Each seat is one session: an isolated microVM with a checkout of the commit under review, a shell and a file reader. The seat's prompt and model are passed per invocation.",
+    "_comment": "Amazon Bedrock AgentCore Harness that runs the seats. Each seat is one session: an isolated microVM with a snapshot of the commit under review uploaded by the runner, a shell and a file reader. The seat's prompt and model are passed per invocation.",
     "arn": "arn:aws:bedrock-agentcore:us-east-1:427978331970:harness/petclinic_review-Nv4X8hoAgh",
     "allowed_tools": ["shell", "read"],
     "max_iterations": 40,

@@ -3,10 +3,13 @@
 python .review/panel/test_panel.py"""
 
 import json
+import hashlib
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -210,14 +213,20 @@ class PanelTest(unittest.TestCase):
 
 
 class FakeAgentCore:
-    """Stands in for the bedrock-agentcore client: replays scripted replies and records the calls."""
+    """Stands in for the bedrock-agentcore client: replays scripted replies and records the calls.
 
-    def __init__(self, replies, exit_code=0):
-        self.replies, self.exit_code, self.calls = list(replies), exit_code, []
+    Session commands really run, in a local shell with /tmp/work mapped to a temporary directory."""
+
+    def __init__(self, replies, root, fail_on=None):
+        self.replies, self.root, self.fail_on, self.calls = list(replies), root, fail_on, []
 
     def invoke_agent_runtime_command(self, **kwargs):
         self.calls.append(("command", kwargs))
-        return {"stream": [{"chunk": {"contentDelta": {"stdout": "", "stderr": "boom"}}}, {"chunk": {"contentStop": {"exitCode": self.exit_code}}}]}
+        command = kwargs["body"]["command"].replace("/tmp/work", self.root)
+        if self.fail_on and self.fail_on in command:
+            command = "echo boom >&2; exit 7"
+        done = subprocess.run(["bash", "-c", command], capture_output=True, text=True)
+        return {"stream": [{"chunk": {"contentDelta": {"stdout": done.stdout, "stderr": done.stderr}}}, {"chunk": {"contentStop": {"exitCode": done.returncode}}}]}
 
     def invoke_harness(self, **kwargs):
         self.calls.append(("invoke", kwargs))
@@ -234,23 +243,42 @@ class FakeAgentCore:
 
 
 class HarnessSeatTest(unittest.TestCase):
-    CONFIG = {"harness": {"arn": "arn:h", "allowed_tools": ["shell", "read"], "max_iterations": 3, "max_tokens": 100, "timeout_seconds": 60}}
-    SHA = "a" * 40
+    CONFIG = {"region": "us-east-1", "harness": {"arn": "arn:h", "allowed_tools": ["shell", "read"], "max_iterations": 3, "max_tokens": 100, "timeout_seconds": 60}}
     FINDING = {"file": FILE, "start_line": 3, "end_line": 3, "quoted_code": "return p - 1;", "severity": "minor", "origin": "introduced", "title": "t", "explanation": "e"}
 
-    def review(self, *replies, **kwargs):
-        client = FakeAgentCore(replies, **kwargs)
-        return client, seat.review(client, self.CONFIG, "security", "system", "prompt", "us.openai.gpt-6.2-sol", "o/r", self.SHA)
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo, self.session = os.path.join(self.tmp.name, "repo"), os.path.join(self.tmp.name, "session")
+        os.makedirs(os.path.join(self.repo, "src"))
+        with open(os.path.join(self.repo, FILE), "w", encoding="utf-8") as f:
+            f.write(CONTENT)
+        git = ["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@example.com"]
+        for command in (["init", "-q"], ["add", "."], ["commit", "-q", "-m", "c"]):
+            subprocess.run(git + command, check=True, capture_output=True)
+        self.sha = common.git(self.repo, "rev-parse", "HEAD").strip()
+        self.archive = harness.snapshot(self.repo, self.sha)
 
-    def test_reply_after_the_last_tool_call_becomes_the_review(self):
-        client, (result, usage) = self.review((json.dumps({"findings": [self.FINDING]}), "end_turn"))
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def review(self, *replies, **kwargs):
+        client = FakeAgentCore(replies, self.session, **kwargs)
+        return client, seat.review(client, self.CONFIG, "security", "system", "prompt", "us.openai.gpt-6.2-sol", self.archive)
+
+    def test_local_commit_is_unpacked_in_the_session_and_the_last_reply_becomes_the_review(self):
+        with mock.patch.object(harness, "CHUNK", 64):  # several upload commands even for a small snapshot
+            client, (result, usage) = self.review((json.dumps({"findings": [self.FINDING]}), "end_turn"))
+        with open(os.path.join(self.session, "repo", FILE), encoding="utf-8") as f:
+            self.assertEqual(f.read(), CONTENT)  # a commit that exists only in the runner's checkout
+        self.assertEqual(os.listdir(self.session), ["repo"])
         self.assertEqual(result.findings[0].file, FILE)
         self.assertEqual(usage, {"inputTokens": 10, "outputTokens": 5, "tool_calls": 1})
         kinds = [kind for kind, _ in client.calls]
-        self.assertEqual(kinds, ["command", "invoke"])
-        command, invoke = client.calls[0][1], client.calls[1][1]
-        self.assertIn(f"git fetch -q --depth 1 origin {self.SHA}", command["body"]["command"])
-        self.assertEqual(command["runtimeSessionId"], invoke["runtimeSessionId"])
+        self.assertGreater(kinds.count("command"), 3)
+        self.assertEqual(kinds[-1], "invoke")
+        self.assertEqual(len({call["runtimeSessionId"] for _, call in client.calls}), 1)
+        self.assertTrue(all(len(call["body"]["command"]) <= 65536 for kind, call in client.calls if kind == "command"))
+        invoke = client.calls[-1][1]
         self.assertGreaterEqual(len(invoke["runtimeSessionId"]), 33)
         self.assertEqual(invoke["allowedTools"], ["shell", "read"])
         self.assertEqual(invoke["model"], {"bedrockModelConfig": {"modelId": "us.openai.gpt-6.2-sol"}})
@@ -268,14 +296,26 @@ class HarnessSeatTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 self.review(*replies)
 
-    def test_session_is_not_used_when_the_checkout_fails_or_inputs_are_unsafe(self):
-        with self.assertRaises(RuntimeError):
-            self.review(('{"findings": []}', "end_turn"), exit_code=1)
-        client = FakeAgentCore([])
-        for repository, sha in (("o/r; rm -rf /", self.SHA), ("o/r", "main"), ("o/r", self.SHA + "\n")):
+    def test_model_is_not_called_when_the_session_cannot_be_prepared(self):
+        # A failure in any preparation step, a corrupted upload, and a commit id that is not one.
+        for fail_on in ("mkdir -p", "printf %s", "unzip -q"):
+            with self.assertRaises(RuntimeError):
+                self.review(('{"findings": []}', "end_turn"), fail_on=fail_on)
+        client = FakeAgentCore([], self.session)
+        with mock.patch.object(hashlib, "sha256", lambda data: hashlib.md5(data)), self.assertRaises(RuntimeError):
+            harness.checkout(client, "arn:h", "s", self.archive)
+        self.assertNotIn("invoke", [kind for kind, _ in client.calls])
+        for sha in ("main", self.sha + "\n", "HEAD; rm -rf /"):
             with self.assertRaises(ValueError):
-                harness.checkout(client, "arn:h", "s", repository, sha)
-        self.assertEqual(client.calls, [])
+                harness.snapshot(self.repo, sha)
+
+    def test_installed_sdk_has_the_operations_and_parameters_the_client_sends(self):
+        model = harness.client(self.CONFIG).meta.service_model
+        sent = {"harnessArn", "runtimeSessionId", "systemPrompt", "messages", "model", "allowedTools", "maxIterations", "maxTokens", "timeoutSeconds"}
+        self.assertLessEqual(sent, set(model.operation_model("InvokeHarness").input_shape.members))
+        command = model.operation_model("InvokeAgentRuntimeCommand").input_shape.members
+        self.assertLessEqual({"agentRuntimeArn", "runtimeSessionId", "body"}, set(command))
+        self.assertLessEqual({"command", "timeout"}, set(command["body"].members))
 
     def test_only_a_whole_json_object_is_accepted(self):
         self.assertEqual(harness.json_object(' {"findings": []} '), {"findings": []})

@@ -3,16 +3,15 @@
 
 A seat is a single agent with one focus area, run as a session of the panel's Amazon Bedrock
 AgentCore Harness. It starts from a clean context, gets the diff as its focus and a checkout
-of the commit under review in its own session, and reports structured findings. It never
+of the commit under review, uploaded by the runner, in its own session, and reports structured findings. It never
 approves or blocks.
 
 Usage: seat.py --seat <name> --repo <checkout> --base <sha> --head <sha> --output <file.sarif>
-               [--repository <owner/name>] [--profile <aws profile>]
+               [--profile <aws profile>]
 """
 
 import argparse
 import json
-import os
 import sys
 from typing import List, Literal
 
@@ -59,7 +58,7 @@ def build_prompt(repo, base, head, max_diff_chars):
 
 OUTPUT_RULES = """
 
-The repository is checked out at {work}, at the state after the change. Do not modify it and do not use the network.
+The files of the repository are at {work}, at the state after the change. It is a snapshot without Git history. Do not modify it and do not use the network.
 
 When the review is complete, reply with one JSON object and nothing else: no prose and no code fence. It must match this JSON Schema:
 
@@ -70,10 +69,10 @@ Reply {{"findings": []}} when you found nothing."""
 RETRY = "Your last reply was not the required JSON object ({error}). Reply again with only the JSON object."
 
 
-def review(agentcore, config, seat, system_prompt, prompt, model_id, repository, head):
+def review(agentcore, config, seat, system_prompt, prompt, model_id, archive):
     """Run the seat once on a fresh session. Returns (Review, usage); raises when no valid review comes back."""
     session = harness.new_session(seat)
-    harness.checkout(agentcore, config["harness"]["arn"], session, repository, head)
+    harness.checkout(agentcore, config["harness"]["arn"], session, archive)
     usage, message = {}, prompt
     for attempt in (1, 2):
         text, stop_reason, turn = harness.invoke(agentcore, config, session, system_prompt, message, model_id)
@@ -96,7 +95,6 @@ def main():
     parser.add_argument("--base", required=True)
     parser.add_argument("--head", required=True)
     parser.add_argument("--output", required=True)
-    parser.add_argument("--repository", default=os.environ.get("GITHUB_REPOSITORY", ""), help="owner/name on GitHub")
     parser.add_argument("--profile", help="AWS profile, for running outside the pipeline")
     args = parser.parse_args()
 
@@ -120,10 +118,11 @@ def main():
     system_prompt += OUTPUT_RULES.format(work=harness.WORK, schema=json.dumps(Review.model_json_schema()))
     prompt = build_prompt(args.repo, args.base, args.head, config["max_diff_chars"])
     agentcore = harness.client(config, args.profile)
+    archive = harness.snapshot(args.repo, head)
 
     def review_with(model_id):
         # A new session per attempt, so every attempt starts from a clean context.
-        return review(agentcore, config, args.seat, system_prompt, prompt, model_id, args.repository, head)
+        return review(agentcore, config, args.seat, system_prompt, prompt, model_id, archive)
 
     model_id, (result, usage) = common.run_with_fallback(seat["models"], avoid, review_with)
     print(f"model={model_id}", flush=True)
@@ -146,7 +145,8 @@ def main():
     )
     print(f"{len(results)} finding(s) written to {args.output}; usage={usage}")
     for f in findings:
-        print(f"  [{f['severity']}/{f['origin']}] {f['file']}:{f['start_line']} {f['title']}")
+        # Model text goes to the job log on one line, so it cannot start a workflow command.
+        print(f"  [{f['severity']}/{f['origin']}] {' '.join((f['file'] + ':' + str(f['start_line']) + ' ' + f['title']).split())}")
     return 0
 
 

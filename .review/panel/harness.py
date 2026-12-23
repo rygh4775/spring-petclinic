@@ -1,24 +1,35 @@
 """Client for the review panel's Amazon Bedrock AgentCore Harness.
 
 A seat runs as one harness session: an isolated microVM whose role can call the model and
-nothing else. The session is prepared without the model (a checkout of the commit under review),
-then the agent loop runs there with a shell and a file reader. The session holds no credential
-for the repository, so the seat can read the code but cannot change the pull request.
+nothing else. The session is prepared without the model: the runner uploads a snapshot of the
+commit under review, so the seat reads exactly the files the runner checked out and the session
+needs neither the repository's history nor a credential for it. Then the agent loop runs there
+with a shell and a file reader. The seat can read the code but cannot change the pull request.
 """
 
+import base64
+import hashlib
 import json
 import re
+import subprocess
 import uuid
 
 WORK = "/tmp/work/repo"
+ARCHIVE = "/tmp/work/snapshot.zip"
+CHUNK = 60000  # characters of base64 per command; the service accepts commands up to 65536 characters
+MAX_ARCHIVE_BYTES = 20_000_000
 
-CHECKOUT = r"""set -eu
-rm -rf {work} && mkdir -p {work} && cd {work}
-git init -q
-git remote add origin https://github.com/{repository}.git
-git fetch -q --depth 1 origin {sha}
-git -c advice.detachedHead=false checkout -q FETCH_HEAD
-test "$(git rev-parse HEAD)" = {sha}
+# One command per line and no && lists, so `set -e` stops at the first failure.
+PREPARE = """set -eu
+rm -rf /tmp/work
+mkdir -p {work}
+"""
+
+UNPACK = """set -eu
+base64 -d {archive}.b64 > {archive}
+echo "{digest}  {archive}" | sha256sum -c - > /dev/null
+unzip -q {archive} -d {work}
+rm -f {archive} {archive}.b64
 """
 
 
@@ -55,16 +66,30 @@ def run_command(agentcore, arn, session, command, timeout):
     return "".join(out), "".join(err), code
 
 
-def checkout(agentcore, arn, session, repository, sha):
-    """Check out one commit of the repository in the session."""
-    # Both values end up in a shell command in the session.
-    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
-        raise ValueError(f"unexpected repository name: {repository}")
+def snapshot(repo, sha):
+    """The files of one commit of the runner's checkout, as a zip archive."""
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise ValueError(f"unexpected commit id: {sha}")
-    _, err, code = run_command(agentcore, arn, session, CHECKOUT.format(work=WORK, repository=repository, sha=sha), 300)
-    if code != 0:
-        raise RuntimeError(f"session checkout failed ({code}): {' '.join(err.split())[-300:]}")
+    archive = subprocess.run(["git", "-C", str(repo), "archive", "--format=zip", sha], check=True, capture_output=True).stdout
+    if len(archive) > MAX_ARCHIVE_BYTES:
+        raise ValueError(f"the snapshot is larger than {MAX_ARCHIVE_BYTES} bytes")
+    return archive
+
+
+def checkout(agentcore, arn, session, archive):
+    """Unpack a snapshot at WORK in the session, checking that it arrived intact."""
+
+    def run(command):
+        _, err, code = run_command(agentcore, arn, session, command, 120)
+        if code != 0:
+            raise RuntimeError(f"session checkout failed ({code}): {' '.join(err.split())[-300:]}")
+
+    run(PREPARE.format(work=WORK))
+    encoded = base64.b64encode(archive).decode("ascii")
+    for start in range(0, len(encoded), CHUNK):
+        # The base64 alphabet has no character that is special inside single quotes.
+        run(f"printf %s '{encoded[start:start + CHUNK]}' >> {ARCHIVE}.b64")
+    run(UNPACK.format(work=WORK, archive=ARCHIVE, digest=hashlib.sha256(archive).hexdigest()))
 
 
 def invoke(agentcore, config, session, system_prompt, prompt, model_id):
