@@ -12,7 +12,7 @@ import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, "..", "panel"))
+sys.path.insert(0, os.path.join(HERE, "..", "review_agents"))
 import comment  # noqa: E402
 
 MARKER = "<!-- gated-review-remediation -->"

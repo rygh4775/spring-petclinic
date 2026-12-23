@@ -1,6 +1,6 @@
 # Merge policy for the gated review pipeline.
 #
-# The AI review panel never approves or blocks. It emits verified, structured findings, and
+# The AI review agents never approve or block. They emit verified, structured findings, and
 # this policy alone decides, from those findings, the risk tier and the size of the change.
 # Limits live in data.json so the merge bar is changed by publishing a new policy version.
 package review.gate
@@ -10,7 +10,7 @@ import rego.v1
 tier := input.tier
 
 # An unknown tier gets the strictest limits, and is denied below.
-default limits := {"max_changed_lines": 0, "panel_required": true, "fast_path_allowed": false}
+default limits := {"max_changed_lines": 0, "review_agents_required": true, "fast_path_allowed": false}
 
 limits := data.review.limits[tier]
 
@@ -58,22 +58,22 @@ deny contains msg if {
 }
 
 deny contains msg if {
-	limits.panel_required
+	limits.review_agents_required
 	input.gates_result == "success"
-	not input.panel_ran
-	msg := "이 티어는 AI 리뷰 패널이 필수인데 패널 결과가 없습니다"
+	not input.review_agents_ran
+	msg := "이 티어는 AI 리뷰 에이전트가 필수인데 리뷰 에이전트 결과가 없습니다"
 }
 
 deny contains msg if {
-	limits.panel_required
+	limits.review_agents_required
 	count(input.missing_review_agents) > 0
 	msg := sprintf("결과를 내지 못한 리뷰 에이전트가 있습니다: %v", [concat(", ", input.missing_review_agents)])
 }
 
 # An input that does not say which review agents are missing is not read as a complete review.
 deny contains msg if {
-	limits.panel_required
-	input.panel_ran
+	limits.review_agents_required
+	input.review_agents_ran
 	not is_array(object.get(input, "missing_review_agents", null))
 	msg := "정책 입력에 누락된 리뷰 에이전트 목록이 없습니다. 이 버전의 형식이 아닙니다"
 }

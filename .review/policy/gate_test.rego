@@ -7,7 +7,7 @@ import data.review.gate
 base := {
 	"tier": "T2",
 	"gates_result": "success",
-	"panel_ran": true,
+	"review_agents_ran": true,
 	"missing_review_agents": [],
 	"change": {"lines_added": 20, "lines_deleted": 5},
 	"findings": [],
@@ -22,8 +22,8 @@ test_clean_t2_is_allowed_but_not_fast_pathed if {
 	d.required_approvals == 1
 }
 
-test_clean_t1_is_fast_pathed_without_panel if {
-	d := gate.decision with input as object.union(base, {"tier": "T1", "panel_ran": false})
+test_clean_t1_is_fast_pathed_without_review_agents if {
+	d := gate.decision with input as object.union(base, {"tier": "T1", "review_agents_ran": false})
 	d.allow
 	d.fast_path
 }
@@ -58,10 +58,10 @@ test_oversized_change_blocks_by_tier if {
 	not t3.allow
 }
 
-test_missing_panel_blocks_t2_and_t3 if {
-	t2 := gate.decision with input as object.union(base, {"panel_ran": false})
+test_review_agents_not_run_blocks_t2_and_t3 if {
+	t2 := gate.decision with input as object.union(base, {"review_agents_ran": false})
 	not t2.allow
-	t3 := gate.decision with input as object.union(base, {"tier": "T3", "panel_ran": false})
+	t3 := gate.decision with input as object.union(base, {"tier": "T3", "review_agents_ran": false})
 	not t3.allow
 }
 
@@ -78,7 +78,7 @@ test_input_without_the_missing_list_blocks if {
 }
 
 test_failed_gates_block_even_t1 if {
-	d := gate.decision with input as object.union(base, {"tier": "T1", "panel_ran": false, "gates_result": "failure"})
+	d := gate.decision with input as object.union(base, {"tier": "T1", "review_agents_ran": false, "gates_result": "failure"})
 	not d.allow
 	not d.fast_path
 }
@@ -96,7 +96,7 @@ test_unknown_tier_blocks if {
 test_findings_never_fast_path if {
 	d := gate.decision with input as object.union(base, {
 		"tier": "T1",
-		"panel_ran": false,
+		"review_agents_ran": false,
 		"findings": [finding("minor", "introduced", "verified")],
 	})
 	d.allow
@@ -107,7 +107,7 @@ test_agent_commit_without_provenance_blocks_every_tier if {
 	p := {"provenance": {"agent_authored": true, "complete": false, "incomplete_commits": [{"sha": "abc", "missing": ["Agent-Model"]}]}}
 	t2 := gate.decision with input as object.union(base, p)
 	not t2.allow
-	t1 := gate.decision with input as object.union(base, object.union(p, {"tier": "T1", "panel_ran": false}))
+	t1 := gate.decision with input as object.union(base, object.union(p, {"tier": "T1", "review_agents_ran": false}))
 	not t1.allow
 }
 

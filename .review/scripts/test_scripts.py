@@ -273,7 +273,7 @@ class MetricsTest(unittest.TestCase):
         gate = {"decision": {"allow": False, "tier": "T3", "changed_lines": 40, "deny": ["사유"],
                              "summary": {"important": 1, "minor": 0, "needs_human": 1}},
                 "enforce": True, "provenance": {"agent_authored": True, "complete": True, "agents": ["Claude Code"]}}
-        gate_input = {"gates_result": "success", "panel_ran": True,
+        gate_input = {"gates_result": "success", "review_agents_ran": True,
                       "change": {"files": 2, "lines_added": 30, "lines_deleted": 10}}
         report = {"review_agents": [{"review_agent": "correctness", "model": "m", "usage": {"inputTokens": 10, "outputTokens": 2,
                                                                           "cacheReadInputTokens": 5}},
@@ -306,7 +306,7 @@ class MetricsTest(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 policy_gate.load_findings(d)
 
-    def test_run_without_panel_or_decision_still_gives_a_run_record(self):
+    def test_run_without_review_agents_or_decision_still_gives_a_run_record(self):
         with tempfile.NamedTemporaryFile("w", suffix=".json", buffering=1) as f:
             f.write('{"decision": {"allow"\n')  # a truncated gate.json counts like a missing one
             run, review_agents, findings = metrics.build(metrics.read_json(f.name), None, None, None, self.KEY)
