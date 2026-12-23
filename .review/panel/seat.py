@@ -104,8 +104,8 @@ def main():
 
     config = common.load_config()
     seat = config["seats"][args.seat]
-    head = common.git(args.repo, "rev-parse", f"{args.head}^{{commit}}").strip()
-    avoid = common.author_family(args.repo, args.base, args.head)
+    head = common.git(args.repo, "rev-parse", f"{args.head}^{{commit}}").strip()  # one commit for the diff, the author and the snapshot
+    avoid = common.author_family(args.repo, args.base, head)
     print(f"seat={args.seat} author_family={avoid}", flush=True)
 
     system_prompt = (
@@ -120,7 +120,7 @@ def main():
             "them, and name the standard a finding violates in its explanation.\n\n" + standards
         )
     system_prompt += OUTPUT_RULES.format(work=harness.WORK, schema=json.dumps(Review.model_json_schema()))
-    prompt = build_prompt(args.repo, args.base, args.head, config["max_diff_chars"])
+    prompt = build_prompt(args.repo, args.base, head, config["max_diff_chars"])
     agentcore = harness.client(config, args.profile)
     archive = harness.snapshot(args.repo, head)
 
