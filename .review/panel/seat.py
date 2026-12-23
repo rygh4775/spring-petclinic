@@ -72,7 +72,10 @@ RETRY = "Your last reply was not the required JSON object ({error}). Reply again
 def review(agentcore, config, seat, system_prompt, prompt, model_id, archive):
     """Run the seat once on a fresh session. Returns (Review, usage); raises when no valid review comes back."""
     session = harness.new_session(seat)
-    harness.checkout(agentcore, config["harness"]["arn"], session, archive)
+    try:
+        harness.checkout(agentcore, config["harness"]["arn"], session, archive)
+    except RuntimeError as e:  # not the model's failure: stop here instead of trying the next model
+        raise SystemExit(f"seat {seat}: {e}")
     usage, message = {}, prompt
     for attempt in (1, 2):
         text, stop_reason, turn = harness.invoke(agentcore, config, session, system_prompt, message, model_id)

@@ -9,10 +9,13 @@ with a shell and a file reader. The seat can read the code but cannot change the
 
 import base64
 import hashlib
+import io
 import json
+import os
 import re
 import subprocess
 import uuid
+import zipfile
 
 WORK = "/tmp/work/repo"
 ARCHIVE = "/tmp/work/snapshot.zip"
@@ -26,10 +29,11 @@ mkdir -p {work}
 """
 
 UNPACK = """set -eu
+cat {archive}.[0-9]* > {archive}.b64
 base64 -d {archive}.b64 > {archive}
 echo "{digest}  {archive}" | sha256sum -c - > /dev/null
 unzip -q {archive} -d {work}
-rm -f {archive} {archive}.b64
+rm -f {archive} {archive}.*
 """
 
 
@@ -67,13 +71,19 @@ def run_command(agentcore, arn, session, command, timeout):
 
 
 def snapshot(repo, sha):
-    """The files of one commit of the runner's checkout, as a zip archive."""
+    """The files of one commit as a zip archive, read from Git objects: `git archive` would apply the
+    commit's own export-ignore and export-subst attributes and so hide or rewrite files."""
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise ValueError(f"unexpected commit id: {sha}")
-    archive = subprocess.run(["git", "-C", str(repo), "archive", "--format=zip", sha], check=True, capture_output=True).stdout
-    if len(archive) > MAX_ARCHIVE_BYTES:
+    git = lambda *args: subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True).stdout
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for entry in git("ls-tree", "-r", "-z", sha).split(b"\0"):
+            if b" blob " in entry.split(b"\t")[0]:  # not a submodule
+                archive.writestr(os.fsdecode(entry.split(b"\t", 1)[1]), git("cat-file", "blob", entry.split()[2].decode()))
+    if buffer.tell() > MAX_ARCHIVE_BYTES:
         raise ValueError(f"the snapshot is larger than {MAX_ARCHIVE_BYTES} bytes")
-    return archive
+    return buffer.getvalue()
 
 
 def checkout(agentcore, arn, session, archive):
@@ -86,9 +96,9 @@ def checkout(agentcore, arn, session, archive):
 
     run(PREPARE.format(work=WORK))
     encoded = base64.b64encode(archive).decode("ascii")
-    for start in range(0, len(encoded), CHUNK):
-        # The base64 alphabet has no character that is special inside single quotes.
-        run(f"printf %s '{encoded[start:start + CHUNK]}' >> {ARCHIVE}.b64")
+    for number, start in enumerate(range(0, len(encoded), CHUNK)):
+        # One file per chunk, so a request the SDK sends twice writes the same bytes. Base64 needs no quoting.
+        run(f"printf %s '{encoded[start:start + CHUNK]}' > {ARCHIVE}.{number:05d}")
     run(UNPACK.format(work=WORK, archive=ARCHIVE, digest=hashlib.sha256(archive).hexdigest()))
 
 

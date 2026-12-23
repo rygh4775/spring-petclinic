@@ -225,7 +225,8 @@ class FakeAgentCore:
         command = kwargs["body"]["command"].replace("/tmp/work", self.root)
         if self.fail_on and self.fail_on in command:
             command = "echo boom >&2; exit 7"
-        done = subprocess.run(["bash", "-c", command], capture_output=True, text=True)
+        for _ in range(2 if "printf %s" in command else 1):  # an upload request may arrive twice
+            done = subprocess.run(["bash", "-c", command], capture_output=True, text=True)
         return {"stream": [{"chunk": {"contentDelta": {"stdout": done.stdout, "stderr": done.stderr}}}, {"chunk": {"contentStop": {"exitCode": done.returncode}}}]}
 
     def invoke_harness(self, **kwargs):
@@ -252,6 +253,8 @@ class HarnessSeatTest(unittest.TestCase):
         os.makedirs(os.path.join(self.repo, "src"))
         with open(os.path.join(self.repo, FILE), "w", encoding="utf-8") as f:
             f.write(CONTENT)
+        with open(os.path.join(self.repo, ".gitattributes"), "w", encoding="utf-8") as f:
+            f.write("src export-ignore\n")  # must not hide the file from the seat
         git = ["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@example.com"]
         for command in (["init", "-q"], ["add", "."], ["commit", "-q", "-m", "c"]):
             subprocess.run(git + command, check=True, capture_output=True)
@@ -299,7 +302,7 @@ class HarnessSeatTest(unittest.TestCase):
     def test_model_is_not_called_when_the_session_cannot_be_prepared(self):
         # A failure in any preparation step, a corrupted upload, and a commit id that is not one.
         for fail_on in ("mkdir -p", "printf %s", "unzip -q"):
-            with self.assertRaises(RuntimeError):
+            with self.assertRaises(SystemExit):
                 self.review(('{"findings": []}', "end_turn"), fail_on=fail_on)
         client = FakeAgentCore([], self.session)
         with mock.patch.object(hashlib, "sha256", lambda data: hashlib.md5(data)), self.assertRaises(RuntimeError):
