@@ -440,7 +440,7 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          [ -f "${GATE_ROOT:-}/scripts/metrics.py" ] || exit 0
+          [ -f "${GATE_ROOT:-}/scripts/metrics.py" ] || { echo "::warning::Metrics were not collected: $([ -n "${GATE_ROOT:-}" ] && echo 'the base branch has no scripts/metrics.py yet' || echo 'the job setup did not finish')"; exit 0; }
           run="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           python3 "$GATE_ROOT/scripts/metrics.py" --gate "$RUNNER_TEMP/gate" --verified "$RUNNER_TEMP/verified" \
             --commit "$PR_HEAD_SHA" --run "$run" --pr "$PR_NUMBER" --output "$RUNNER_TEMP/metrics"

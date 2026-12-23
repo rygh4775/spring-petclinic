@@ -22,8 +22,11 @@ import os
 
 def read_json(path):
     if path and os.path.isfile(path):
-        with open(path, encoding="utf-8") as f:
-            return json.load(f)
+        try:
+            with open(path, encoding="utf-8") as f:
+                return json.load(f)
+        except (OSError, ValueError) as e:  # a truncated file is reported and counts as missing: the run keeps its record
+            print(f"::warning::metrics: {os.path.basename(path)} could not be read ({type(e).__name__}), so its facts are missing")
     return None
 
 

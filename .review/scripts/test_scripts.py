@@ -294,12 +294,13 @@ class MetricsTest(unittest.TestCase):
         self.assertEqual(findings[0]["title"], "제목 둘째 줄")
         by_seat = {seat["seat"]: seat for seat in seats}
         self.assertEqual((by_seat["correctness"]["reported"], by_seat["correctness"]["accepted"]), (2, 1))
-        self.assertEqual((by_seat["security"]["reported"], by_seat["security"]["accepted"],
-                          by_seat["security"]["rejected"]), (2, 1, 1))
+        self.assertEqual([by_seat["security"][k] for k in ("reported", "accepted", "rejected")], [2, 1, 1])
         self.assertEqual(by_seat["correctness"]["input_tokens"], 15)
 
     def test_run_without_panel_or_decision_still_gives_a_run_record(self):
-        run, seats, findings = metrics.build(None, None, None, None, self.KEY)
+        with tempfile.NamedTemporaryFile("w", suffix=".json", buffering=1) as f:
+            f.write('{"decision": {"allow"\n')  # a truncated gate.json counts like a missing one
+            run, seats, findings = metrics.build(metrics.read_json(f.name), None, None, None, self.KEY)
         self.assertEqual((run["tier"], run["deny"], seats, findings), (None, [], [], []))
 
     def test_records_are_written_one_per_line(self):
@@ -310,8 +311,7 @@ class MetricsTest(unittest.TestCase):
                 lines = f.read().splitlines()
             self.assertEqual(len(lines), 3)
             self.assertEqual(json.loads(lines[0])["file"], "A.java")
-            # An empty result must not leave an earlier run's records behind.
-            metrics.write_lines(path, [])
+            metrics.write_lines(path, [])  # an empty result must not leave an earlier run's records behind
             self.assertFalse(os.path.exists(path))
 
 
