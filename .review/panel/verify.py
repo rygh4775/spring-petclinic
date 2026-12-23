@@ -77,21 +77,21 @@ def overlaps(a, b):
 def group_reports(results):
     """Group findings for display, after each one has been judged on its own.
 
-    Findings from different seats, with the same verification status, on overlapping lines are
-    shown as one entry that lists the other seats' titles. Nothing is dropped unjudged."""
+    Findings from different review agents, with the same verification status, on overlapping lines are
+    shown as one entry that lists the other review agents' titles. Nothing is dropped unjudged."""
     grouped = []
     for result in sorted(results, key=lambda r: r["level"] != "error"):
         props = result["properties"]
         for kept in grouped:
             kept_props = kept["properties"]
-            seats = {kept_props["seat"]} | {o["seat"] for o in kept_props.get("also_reported_by", [])}
+            review_agents = {kept_props["review_agent"]} | {o["review_agent"] for o in kept_props.get("also_reported_by", [])}
             if (
                 overlaps(kept, result)
-                and props["seat"] not in seats
+                and props["review_agent"] not in review_agents
                 and props["verification"]["status"] == kept_props["verification"]["status"]
             ):
                 kept_props.setdefault("also_reported_by", []).append(
-                    {"seat": props["seat"], "title": result["message"]["text"], "severity": props["severity"]}
+                    {"review_agent": props["review_agent"], "title": result["message"]["text"], "severity": props["severity"]}
                 )
                 break
         else:
@@ -158,10 +158,10 @@ def main():
     parser.add_argument("--repo", required=True)
     parser.add_argument("--base", required=True)
     parser.add_argument("--head", required=True)
-    parser.add_argument("--findings", required=True, help="Directory holding one SARIF file per seat")
+    parser.add_argument("--findings", required=True, help="Directory holding one SARIF file per review agent")
     parser.add_argument("--output", required=True, help="Directory for verified.sarif and report.json")
     parser.add_argument("--tier", default="")
-    parser.add_argument("--expected-seats", default="", help="Comma-separated seats that should have reported")
+    parser.add_argument("--expected-review-agents", "--expected-seats", default="", help="Comma-separated review agents that should have reported")
     parser.add_argument("--skip-judge", action="store_true", help="Run only the deterministic stage")
     parser.add_argument("--profile", help="AWS profile, for running outside the pipeline")
     args = parser.parse_args()
@@ -170,11 +170,11 @@ def main():
     reader = common.RepoReader(args.repo)
     agentcore = None  # created on the first judgment, so a client that cannot be created leaves the findings for a human
 
-    raw, seats = [], []
+    raw, review_agents = [], []
     for path in sorted(glob.glob(os.path.join(args.findings, "**", "*.sarif"), recursive=True)):
         with open(path, encoding="utf-8") as f:
             for run in json.load(f).get("runs", []):
-                seats.append(run.get("properties", {}))
+                review_agents.append(run.get("properties", {}))
                 raw.extend(run.get("results", []))
 
     discarded, anchored = [], []
@@ -185,8 +185,8 @@ def main():
         else:
             result["properties"]["verification"] = {"status": "discarded", "reason": reason}
             discarded.append(result)
-    reported_seats = {s.get("seat") for s in seats}
-    missing_seats = [s for s in args.expected_seats.split(",") if s and s not in reported_seats]
+    reported_review_agents = {s.get("review_agent") for s in review_agents}
+    missing_review_agents = [s for s in args.expected_review_agents.split(",") if s and s not in reported_review_agents]
 
     judged, rejected = [], []
     for result in anchored:
@@ -218,8 +218,8 @@ def main():
         "head": args.head,
         "tier": args.tier,
         "change_size": stat,
-        "seats": seats,
-        "missing_seats": missing_seats,
+        "review_agents": review_agents,
+        "missing_review_agents": missing_review_agents,
         "counts": {
             "reported": len(raw),
             "discarded_unanchored": len(discarded),

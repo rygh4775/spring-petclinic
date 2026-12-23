@@ -259,13 +259,13 @@ class MetricsTest(unittest.TestCase):
     KEY = {"commit_sha": "abc", "run_id": "1-1", "pr": 7, "recorded_at": "2026-12-18 00:00:00"}
 
     @staticmethod
-    def result(seat, status, also=()):
+    def result(review_agent, status, also=()):
         return {
             "message": {"text": "제목\n둘째 줄"},
             "locations": [{"physicalLocation": {"artifactLocation": {"uri": "A.java"}, "region": {"startLine": 3}}}],
-            "properties": {"seat": seat, "severity": "important", "origin": "introduced",
+            "properties": {"review_agent": review_agent, "severity": "important", "origin": "introduced",
                            "verification": {"status": status, "verdict": "valid", "confidence": 0.8},
-                           "also_reported_by": [{"seat": other} for other in also]},
+                           "also_reported_by": [{"review_agent": other} for other in also]},
         }
 
     def build(self):
@@ -274,9 +274,9 @@ class MetricsTest(unittest.TestCase):
                 "enforce": True, "provenance": {"agent_authored": True, "complete": True, "agents": ["Claude Code"]}}
         gate_input = {"gates_result": "success", "panel_ran": True,
                       "change": {"files": 2, "lines_added": 30, "lines_deleted": 10}}
-        report = {"seats": [{"seat": "correctness", "model": "m", "usage": {"inputTokens": 10, "outputTokens": 2,
+        report = {"review_agents": [{"review_agent": "correctness", "model": "m", "usage": {"inputTokens": 10, "outputTokens": 2,
                                                                           "cacheReadInputTokens": 5}},
-                            {"seat": "security", "model": "m", "usage": {}}],
+                            {"review_agent": "security", "model": "m", "usage": {}}],
                   "counts": {"reported": 4}, "rejected": [self.result("security", "rejected")]}
         verified = {"runs": [{"results": [self.result("correctness", "verified", ["security"]),
                                           self.result("correctness", "needs_human")]}]}
@@ -288,20 +288,20 @@ class MetricsTest(unittest.TestCase):
         self.assertEqual((run["files_changed"], run["changed_lines"], run["reported"]), (2, 40, 4))
         self.assertTrue(run["agent_authored"])
 
-    def test_finding_shared_by_seats_counts_for_each_of_them(self):
-        _, seats, findings = self.build()
+    def test_finding_shared_by_review_agents_counts_for_each_of_them(self):
+        _, review_agents, findings = self.build()
         self.assertEqual([f["status"] for f in findings], ["verified", "needs_human", "rejected"])
         self.assertNotIn("title", findings[0])  # model text stays in the review artifacts
-        by_seat = {seat["seat"]: seat for seat in seats}
-        self.assertEqual((by_seat["correctness"]["reported"], by_seat["correctness"]["accepted"]), (2, 1))
-        self.assertEqual([by_seat["security"][k] for k in ("reported", "accepted", "rejected")], [2, 1, 1])
-        self.assertEqual(by_seat["correctness"]["input_tokens"], 15)
+        by_review_agent = {review_agent["review_agent"]: review_agent for review_agent in review_agents}
+        self.assertEqual((by_review_agent["correctness"]["reported"], by_review_agent["correctness"]["accepted"]), (2, 1))
+        self.assertEqual([by_review_agent["security"][k] for k in ("reported", "accepted", "rejected")], [2, 1, 1])
+        self.assertEqual(by_review_agent["correctness"]["input_tokens"], 15)
 
     def test_run_without_panel_or_decision_still_gives_a_run_record(self):
         with tempfile.NamedTemporaryFile("w", suffix=".json", buffering=1) as f:
             f.write('{"decision": {"allow"\n')  # a truncated gate.json counts like a missing one
-            run, seats, findings = metrics.build(metrics.read_json(f.name), None, None, None, self.KEY)
-        self.assertEqual((run["tier"], run["deny"], seats, findings), (None, [], [], []))
+            run, review_agents, findings = metrics.build(metrics.read_json(f.name), None, None, None, self.KEY)
+        self.assertEqual((run["tier"], run["deny"], review_agents, findings), (None, [], [], []))
 
     def test_records_are_written_one_per_line(self):
         with tempfile.TemporaryDirectory() as tmp:

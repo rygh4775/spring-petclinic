@@ -66,8 +66,8 @@ deny contains msg if {
 
 deny contains msg if {
 	limits.panel_required
-	count(input.missing_seats) > 0
-	msg := sprintf("결과를 내지 못한 패널 좌석이 있습니다: %v", [concat(", ", input.missing_seats)])
+	count(input.missing_review_agents) > 0
+	msg := sprintf("결과를 내지 못한 리뷰 에이전트가 있습니다: %v", [concat(", ", input.missing_review_agents)])
 }
 
 # Evidence every tier requires: a commit written by an agent says which agent and model wrote

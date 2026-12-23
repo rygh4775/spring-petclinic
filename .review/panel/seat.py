@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Run one seat of the AI review panel and write its findings as SARIF.
+"""Run one review agent of the AI review panel and write its findings as SARIF.
 
-A seat is a single agent with one focus area, run as a session of the panel's Amazon Bedrock
+A review agent has one focus area and runs as a session of the panel's Amazon Bedrock
 AgentCore Harness. It starts from a clean context, gets the diff as its focus and a checkout
 of the commit under review, uploaded by the runner, in its own session, and reports structured findings. It never
 approves or blocks.
 
-Usage: seat.py --seat <name> --repo <checkout> --base <sha> --head <sha> --output <file.sarif>
+Usage: review_agent.py --review-agent <name> --repo <checkout> --base <sha> --head <sha> --output <file.sarif>
                [--profile <aws profile>]
 """
 
@@ -36,7 +36,7 @@ class Finding(BaseModel):
 
 
 class Review(BaseModel):
-    """The seat's findings for this change."""
+    """The review agent's findings for this change."""
 
     findings: List[Finding] = Field(description="Findings, most important first. Empty when nothing was found.")
 
@@ -67,19 +67,19 @@ When the review is complete, reply with one JSON object and nothing else: no pro
 Reply {{"findings": []}} when you found nothing."""
 
 
-def review(agentcore, config, seat, system_prompt, prompt, model_id, archive):
-    """Run the seat once on a fresh session. Returns (Review, usage); raises when no valid review comes back."""
-    session = harness.new_session(seat)
+def review(agentcore, config, review_agent, system_prompt, prompt, model_id, archive):
+    """Run the review agent once on a fresh session. Returns (Review, usage); raises when no valid review comes back."""
+    session = harness.new_session(review_agent)
     try:
         harness.checkout(agentcore, config["harness"]["arn"], session, archive)
     except RuntimeError as e:  # not the model's failure: stop here instead of trying the next model
-        raise SystemExit(f"seat {seat}: {e}")
+        raise SystemExit(f"review agent {review_agent}: {e}")
     return harness.ask(agentcore, config, session, system_prompt, prompt, model_id, Review.model_validate)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--seat", required=True)
+    parser.add_argument("--review-agent", "--seat", required=True)  # --seat: until the workflow uses the new name
     parser.add_argument("--repo", required=True)
     parser.add_argument("--base", required=True)
     parser.add_argument("--head", required=True)
@@ -88,15 +88,15 @@ def main():
     args = parser.parse_args()
 
     config = common.load_config()
-    seat = config["seats"][args.seat]
+    review_agent = config["review_agents"][args.review_agent]
     head = common.git(args.repo, "rev-parse", f"{args.head}^{{commit}}").strip()  # one commit for the diff, the author and the snapshot
     avoid = common.author_family(args.repo, args.base, head)
-    print(f"seat={args.seat} author_family={avoid}", flush=True)
+    print(f"review_agent={args.review_agent} author_family={avoid}", flush=True)
 
     system_prompt = (
         (common.PANEL_DIR / "prompts" / "_shared.md").read_text(encoding="utf-8")
         + "\n"
-        + (common.PANEL_DIR / seat["prompt"]).read_text(encoding="utf-8")
+        + (common.PANEL_DIR / review_agent["prompt"]).read_text(encoding="utf-8")
     )
     standards_version, standards = common.load_standards()
     if standards:
@@ -111,20 +111,20 @@ def main():
 
     def review_with(model_id):
         # A new session per attempt, so every attempt starts from a clean context.
-        return review(agentcore, config, args.seat, system_prompt, prompt, model_id, archive)
+        return review(agentcore, config, args.review_agent, system_prompt, prompt, model_id, archive)
 
-    model_id, (result, usage) = common.run_with_fallback(seat["models"], avoid, review_with)
+    model_id, (result, usage) = common.run_with_fallback(review_agent["models"], avoid, review_with)
     print(f"model={model_id}", flush=True)
 
-    findings = [f.model_dump() for f in result.findings[: config["max_findings_per_seat"]]]
-    results = [common.sarif_result(f, args.seat, model_id) for f in findings]
+    findings = [f.model_dump() for f in result.findings[: config["max_findings_per_review_agent"]]]
+    results = [common.sarif_result(f, args.review_agent, model_id) for f in findings]
     common.write_json(
         args.output,
         common.sarif_document(
-            f"review-panel/{args.seat}",
+            f"review-panel/{args.review_agent}",
             results,
             {
-                "seat": args.seat,
+                "review_agent": args.review_agent,
                 "model": model_id,
                 "author_family": avoid,
                 "standards_version": standards_version,

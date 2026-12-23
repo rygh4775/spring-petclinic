@@ -132,10 +132,10 @@ class RepoReader:
                     yield file
 
 
-def sarif_result(finding, seat, model_id):
+def sarif_result(finding, review_agent, model_id):
     """Convert one finding dict into a SARIF result."""
     return {
-        "ruleId": f"panel/{seat}",
+        "ruleId": f"panel/{review_agent}",
         "level": "error" if finding["severity"] == "important" else "note",
         "message": {"text": finding["title"]},
         "locations": [
@@ -147,7 +147,7 @@ def sarif_result(finding, seat, model_id):
             }
         ],
         "properties": {
-            "seat": seat,
+            "review_agent": review_agent,
             "model": model_id,
             "severity": finding["severity"],
             "origin": finding["origin"],

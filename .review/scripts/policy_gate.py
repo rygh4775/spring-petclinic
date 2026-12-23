@@ -35,7 +35,7 @@ def change_size(repo, base, head):
 
 
 def load_findings(verified_dir):
-    """Return (panel_ran, findings, missing_seats) from the verification job's output."""
+    """Return (panel_ran, findings, missing_review_agents) from the verification job's output."""
     report_path = os.path.join(verified_dir or "", "report.json")
     if not verified_dir or not os.path.isfile(report_path):
         return False, [], []
@@ -49,7 +49,7 @@ def load_findings(verified_dir):
         location = r["locations"][0]["physicalLocation"]
         findings.append(
             {
-                "seat": props["seat"],
+                "review_agent": props["review_agent"],
                 "severity": props["severity"],
                 "origin": props["origin"],
                 "status": props["verification"]["status"],
@@ -58,7 +58,7 @@ def load_findings(verified_dir):
                 "title": r["message"]["text"],
             }
         )
-    return True, findings, report.get("missing_seats", [])
+    return True, findings, report.get("missing_review_agents", [])
 
 
 def load_json(path):
@@ -83,7 +83,7 @@ def build_input(args):
     if os.path.isfile(args.tier_file):
         with open(args.tier_file, encoding="utf-8") as f:
             tier = json.load(f)
-    panel_ran, findings, missing_seats = load_findings(args.verified)
+    panel_ran, findings, missing_review_agents = load_findings(args.verified)
     return {
         "tier": tier["tier"],
         "tier_reasons": tier.get("reasons", []),
@@ -91,7 +91,7 @@ def build_input(args):
         "head": args.head,
         "gates_result": args.gates_result,
         "panel_ran": panel_ran,
-        "missing_seats": missing_seats,
+        "missing_review_agents": missing_review_agents,
         "change": change_size(args.repo, args.base, args.head),
         "provenance": provenance.read(args.repo, args.base, args.head),
         "test_only": bool(tier.get("test_only")),
