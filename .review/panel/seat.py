@@ -1,20 +1,25 @@
 #!/usr/bin/env python3
 """Run one seat of the AI review panel and write its findings as SARIF.
 
-A seat is a single agent with one focus area. It starts from a clean context, gets the
-diff as its focus and read-only tools over the checked-out repository, and reports
-structured findings. It never approves or blocks.
+A seat is a single agent with one focus area, run as a session of the panel's Amazon Bedrock
+AgentCore Harness. It starts from a clean context, gets the diff as its focus and a checkout
+of the commit under review in its own session, and reports structured findings. It never
+approves or blocks.
 
 Usage: seat.py --seat <name> --repo <checkout> --base <sha> --head <sha> --output <file.sarif>
+               [--repository <owner/name>] [--profile <aws profile>]
 """
 
 import argparse
+import json
+import os
 import sys
 from typing import List, Literal
 
 from pydantic import BaseModel, Field
 
 import common
+import harness
 
 
 class Finding(BaseModel):
@@ -32,7 +37,7 @@ class Finding(BaseModel):
 
 
 class Review(BaseModel):
-    """The seat's findings for this change. Call this last, once the review is complete."""
+    """The seat's findings for this change."""
 
     findings: List[Finding] = Field(description="Findings, most important first. Empty when nothing was found.")
 
@@ -52,6 +57,38 @@ def build_prompt(repo, base, head, max_diff_chars):
     )
 
 
+OUTPUT_RULES = """
+
+The repository is checked out at {work}, at the state after the change. Do not modify it and do not use the network.
+
+When the review is complete, reply with one JSON object and nothing else: no prose and no code fence. It must match this JSON Schema:
+
+{schema}
+
+Reply {{"findings": []}} when you found nothing."""
+
+RETRY = "Your last reply was not the required JSON object ({error}). Reply again with only the JSON object."
+
+
+def review(agentcore, config, seat, system_prompt, prompt, model_id, repository, head):
+    """Run the seat once on a fresh session. Returns (Review, usage); raises when no valid review comes back."""
+    session = harness.new_session(seat)
+    harness.checkout(agentcore, config["harness"]["arn"], session, repository, head)
+    usage, message = {}, prompt
+    for attempt in (1, 2):
+        text, stop_reason, turn = harness.invoke(agentcore, config, session, system_prompt, message, model_id)
+        harness.add_usage(usage, turn)
+        if stop_reason != "end_turn":
+            raise RuntimeError(f"the seat did not finish ({stop_reason})")
+        try:
+            return Review.model_validate(harness.json_object(text)), usage
+        except ValueError as e:  # not JSON, or not the schema; pydantic's error is a ValueError too
+            error = " ".join(str(e).split())[:300]
+            print(f"reply {attempt} was not a valid review: {error}", flush=True)
+            message = RETRY.format(error=error)
+    raise RuntimeError("the seat returned no valid review")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--seat", required=True)
@@ -59,10 +96,13 @@ def main():
     parser.add_argument("--base", required=True)
     parser.add_argument("--head", required=True)
     parser.add_argument("--output", required=True)
+    parser.add_argument("--repository", default=os.environ.get("GITHUB_REPOSITORY", ""), help="owner/name on GitHub")
+    parser.add_argument("--profile", help="AWS profile, for running outside the pipeline")
     args = parser.parse_args()
 
     config = common.load_config()
     seat = config["seats"][args.seat]
+    head = common.git(args.repo, "rev-parse", f"{args.head}^{{commit}}").strip()
     avoid = common.author_family(args.repo, args.base, args.head)
     print(f"seat={args.seat} author_family={avoid}", flush=True)
 
@@ -77,30 +117,19 @@ def main():
             f"\n\nThe team's review standards (version {standards_version}) follow. Judge the change against "
             "them, and name the standard a finding violates in its explanation.\n\n" + standards
         )
+    system_prompt += OUTPUT_RULES.format(work=harness.WORK, schema=json.dumps(Review.model_json_schema()))
     prompt = build_prompt(args.repo, args.base, args.head, config["max_diff_chars"])
-
-    from strands import Agent
+    agentcore = harness.client(config, args.profile)
 
     def review_with(model_id):
-        # A new agent per attempt, so every attempt starts from a clean context.
-        agent = Agent(
-            model=common.bedrock_model(model_id, config["region"]),
-            tools=common.make_tools(common.RepoReader(args.repo)),
-            system_prompt=system_prompt,
-            callback_handler=None,
-        )
-        return agent(prompt, structured_output_model=Review)
+        # A new session per attempt, so every attempt starts from a clean context.
+        return review(agentcore, config, args.seat, system_prompt, prompt, model_id, args.repository, head)
 
-    model_id, result = common.run_with_fallback(seat["models"], avoid, review_with)
+    model_id, (result, usage) = common.run_with_fallback(seat["models"], avoid, review_with)
     print(f"model={model_id}", flush=True)
-    review = result.structured_output
-    if review is None:
-        print("The seat returned no structured review", file=sys.stderr)
-        return 1
 
-    findings = [f.model_dump() for f in review.findings[: config["max_findings_per_seat"]]]
+    findings = [f.model_dump() for f in result.findings[: config["max_findings_per_seat"]]]
     results = [common.sarif_result(f, args.seat, model_id) for f in findings]
-    usage = getattr(getattr(result, "metrics", None), "accumulated_usage", None) or {}
     common.write_json(
         args.output,
         common.sarif_document(
@@ -111,11 +140,11 @@ def main():
                 "model": model_id,
                 "author_family": avoid,
                 "standards_version": standards_version,
-                "usage": dict(usage),
+                "usage": usage,
             },
         ),
     )
-    print(f"{len(results)} finding(s) written to {args.output}; usage={dict(usage)}")
+    print(f"{len(results)} finding(s) written to {args.output}; usage={usage}")
     for f in findings:
         print(f"  [{f['severity']}/{f['origin']}] {f['file']}:{f['start_line']} {f['title']}")
     return 0

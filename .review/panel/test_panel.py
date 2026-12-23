@@ -2,6 +2,7 @@
 """Unit tests for the deterministic parts of the review panel. Run inside the panel environment:
 python .review/panel/test_panel.py"""
 
+import json
 import os
 import sys
 import tempfile
@@ -12,6 +13,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import comment  # noqa: E402
 import common  # noqa: E402
+import harness  # noqa: E402
+import seat  # noqa: E402
 import verify  # noqa: E402
 
 FILE = "src/A.java"
@@ -204,6 +207,82 @@ class PanelTest(unittest.TestCase):
         body = comment.build_body(None, report, [r] * 30, "o/r")
         self.assertLessEqual(len(body), comment.MAX_BODY)
         self.assertIn("생략", body)
+
+
+class FakeAgentCore:
+    """Stands in for the bedrock-agentcore client: replays scripted replies and records the calls."""
+
+    def __init__(self, replies, exit_code=0):
+        self.replies, self.exit_code, self.calls = list(replies), exit_code, []
+
+    def invoke_agent_runtime_command(self, **kwargs):
+        self.calls.append(("command", kwargs))
+        return {"stream": [{"chunk": {"contentDelta": {"stdout": "", "stderr": "boom"}}}, {"chunk": {"contentStop": {"exitCode": self.exit_code}}}]}
+
+    def invoke_harness(self, **kwargs):
+        self.calls.append(("invoke", kwargs))
+        text, stop = self.replies.pop(0)
+        return {
+            "stream": [
+                {"contentBlockDelta": {"delta": {"text": "thinking aloud"}}},
+                {"contentBlockStart": {"start": {"toolUse": {"name": "shell"}}}},
+                {"contentBlockDelta": {"delta": {"text": text}}},
+                {"messageStop": {"stopReason": stop}},
+                {"metadata": {"usage": {"inputTokens": 10, "outputTokens": 5}}},
+            ]
+        }
+
+
+class HarnessSeatTest(unittest.TestCase):
+    CONFIG = {"harness": {"arn": "arn:h", "allowed_tools": ["shell", "read"], "max_iterations": 3, "max_tokens": 100, "timeout_seconds": 60}}
+    SHA = "a" * 40
+    FINDING = {"file": FILE, "start_line": 3, "end_line": 3, "quoted_code": "return p - 1;", "severity": "minor", "origin": "introduced", "title": "t", "explanation": "e"}
+
+    def review(self, *replies, **kwargs):
+        client = FakeAgentCore(replies, **kwargs)
+        return client, seat.review(client, self.CONFIG, "security", "system", "prompt", "us.openai.gpt-6.2-sol", "o/r", self.SHA)
+
+    def test_reply_after_the_last_tool_call_becomes_the_review(self):
+        client, (result, usage) = self.review((json.dumps({"findings": [self.FINDING]}), "end_turn"))
+        self.assertEqual(result.findings[0].file, FILE)
+        self.assertEqual(usage, {"inputTokens": 10, "outputTokens": 5, "tool_calls": 1})
+        kinds = [kind for kind, _ in client.calls]
+        self.assertEqual(kinds, ["command", "invoke"])
+        command, invoke = client.calls[0][1], client.calls[1][1]
+        self.assertIn(f"git fetch -q --depth 1 origin {self.SHA}", command["body"]["command"])
+        self.assertEqual(command["runtimeSessionId"], invoke["runtimeSessionId"])
+        self.assertGreaterEqual(len(invoke["runtimeSessionId"]), 33)
+        self.assertEqual(invoke["allowedTools"], ["shell", "read"])
+        self.assertEqual(invoke["model"], {"bedrockModelConfig": {"modelId": "us.openai.gpt-6.2-sol"}})
+
+    def test_invalid_reply_is_asked_again_once_in_the_same_session(self):
+        client, (result, usage) = self.review(("I found nothing.", "end_turn"), ('```json\n{"findings": []}\n```', "end_turn"))
+        self.assertEqual((result.findings, usage["inputTokens"]), ([], 20))
+        first, second = (call for kind, call in client.calls if kind == "invoke")
+        self.assertEqual(first["runtimeSessionId"], second["runtimeSessionId"])
+        self.assertIn("not the required JSON", second["messages"][0]["content"][0]["text"])
+
+    def test_seat_fails_without_a_valid_review(self):
+        wrong_schema = json.dumps({"findings": [dict(self.FINDING, severity="blocker")]})
+        for replies in ([(wrong_schema, "end_turn")] * 2, [("[]", "end_turn")] * 2, [('{"findings": []}', "max_tokens")]):
+            with self.assertRaises(RuntimeError):
+                self.review(*replies)
+
+    def test_session_is_not_used_when_the_checkout_fails_or_inputs_are_unsafe(self):
+        with self.assertRaises(RuntimeError):
+            self.review(('{"findings": []}', "end_turn"), exit_code=1)
+        client = FakeAgentCore([])
+        for repository, sha in (("o/r; rm -rf /", self.SHA), ("o/r", "main"), ("o/r", self.SHA + "\n")):
+            with self.assertRaises(ValueError):
+                harness.checkout(client, "arn:h", "s", repository, sha)
+        self.assertEqual(client.calls, [])
+
+    def test_only_a_whole_json_object_is_accepted(self):
+        self.assertEqual(harness.json_object(' {"findings": []} '), {"findings": []})
+        for text in ('Here it is: {"findings": []}', "", "[1]", '{"findings": []} trailing'):
+            with self.assertRaises(ValueError):
+                harness.json_object(text)
+
 
 if __name__ == "__main__":
     unittest.main()
