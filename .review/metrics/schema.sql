@@ -12,7 +12,7 @@ CREATE EXTERNAL TABLE IF NOT EXISTS petclinic_review.runs (
   allowed boolean, enforced boolean, fast_path boolean, required_approvals int,
   deny array<string>, warn array<string>,
   policy_version string, standards_version string,
-  gates_result string, panel_ran boolean, missing_review_agents array<string>,
+  gates_result string, review_agents_ran boolean, missing_review_agents array<string>,
   test_only boolean, test_admitted boolean,
   files_changed int, lines_added int, lines_deleted int, changed_lines int,
   agent_authored boolean, provenance_complete boolean, agents array<string>, author_models array<string>,
