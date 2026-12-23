@@ -1,6 +1,6 @@
-"""Client for the review panel's Amazon Bedrock AgentCore Harness.
+"""Client for the review agents' Amazon Bedrock AgentCore Harness.
 
-Every model call of the panel is one harness session: an isolated microVM whose role can call
+Every model call of the review agents is one harness session: an isolated microVM whose role can call
 the model and nothing else. The runner prepares a review agent's session without the model, uploading a
 snapshot of the commit under review, so the session needs neither the repository's history nor a
 credential for it. Then the agent loop runs there with a shell and a file reader: it can read the

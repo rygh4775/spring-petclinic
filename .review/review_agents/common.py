@@ -1,4 +1,4 @@
-"""Shared pieces of the AI review panel: configuration, model choice, read-only repository access and SARIF helpers."""
+"""Shared pieces of the AI review agents: configuration, model choice, read-only repository access and SARIF helpers."""
 
 import json
 import os
@@ -6,18 +6,18 @@ import re
 import subprocess
 from pathlib import Path
 
-PANEL_DIR = Path(__file__).resolve().parent
+REVIEW_AGENTS_DIR = Path(__file__).resolve().parent
 SKIP_DIRS = {".git", "target", "build", "node_modules", ".gradle"}
 
 
 def load_config():
-    with open(PANEL_DIR / "panel.json", encoding="utf-8") as f:
+    with open(REVIEW_AGENTS_DIR / "config.json", encoding="utf-8") as f:
         return json.load(f)
 
 
 def load_standards():
     """Return (version, text) of the review standards that ship with the pipeline."""
-    directory = PANEL_DIR.parent / "standards"
+    directory = REVIEW_AGENTS_DIR.parent / "standards"
     version_file = directory / "VERSION"
     if not version_file.is_file():
         return "", ""
@@ -135,7 +135,7 @@ class RepoReader:
 def sarif_result(finding, review_agent, model_id):
     """Convert one finding dict into a SARIF result."""
     return {
-        "ruleId": f"panel/{review_agent}",
+        "ruleId": f"review-agent/{review_agent}",
         "level": "error" if finding["severity"] == "important" else "note",
         "message": {"text": finding["title"]},
         "locations": [

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Unit tests for the deterministic parts of the review panel. Run inside the panel environment:
-python .review/panel/test_panel.py"""
+"""Unit tests for the deterministic parts of the review agents. Run inside their environment:
+python .review/review_agents/test_review_agents.py"""
 
 import json
 import hashlib
@@ -38,7 +38,7 @@ def result(start=3, quote="return p - 1;", review_agent="correctness", severity=
     return common.sarif_result(finding, review_agent, "us.anthropic.claude-sonnet-5-5")
 
 
-class PanelTest(unittest.TestCase):
+class ReviewAgentsTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         os.makedirs(os.path.join(self.tmp.name, "src"))
@@ -187,7 +187,7 @@ class PanelTest(unittest.TestCase):
         self.assertTrue(body.startswith(comment.MARKER))
         self.assertIn("## 정책 게이트: 차단", body)
         self.assertNotIn("@someone", body)
-        self.assertIn("패널이 실행되지 않았습니다", body)
+        self.assertIn("리뷰 에이전트가 실행되지 않았습니다", body)
         self.assertIn("## 정책 게이트: 통과", comment.build_body(self.gate(True)))
 
     def test_advisory_gate_says_it_does_not_block(self):

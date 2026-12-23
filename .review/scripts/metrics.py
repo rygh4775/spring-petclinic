@@ -102,7 +102,8 @@ def build(gate, gate_input, report, verified, key):
         "policy_version": gate.get("policy_version"),
         "standards_version": gate.get("standards_version"),
         "gates_result": gate_input.get("gates_result"),
-        "panel_ran": gate_input.get("panel_ran"),
+        "review_agents_ran": gate_input.get("review_agents_ran"),
+        "panel_ran": gate_input.get("review_agents_ran"),  # the name the existing table reads, until it is recreated
         "missing_review_agents": gate_input.get("missing_review_agents") or [],
         "test_only": gate_input.get("test_only"),
         "test_admitted": admission.get("admitted") if isinstance(admission, dict) else None,

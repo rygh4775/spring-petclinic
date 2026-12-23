@@ -1,10 +1,10 @@
 {
-  "_comment": "AI review panel. Each review agent reviews one focus area in a fresh session. For every review agent the first model whose family differs from the change author's model family is used, so the reviewer does not share the author's blind spots; the judge likewise avoids the family of the review_agent whose finding it checks.",
+  "_comment": "AI review agents. Each review agent reviews one focus area in a fresh session. For every review agent the first model whose family differs from the change author's model family is used, so the reviewer does not share the author's blind spots; the judge likewise avoids the family of the review_agent whose finding it checks.",
   "region": "us-east-1",
   "max_diff_chars": 60000,
   "max_findings_per_review_agent": 12,
   "harness": {
-    "_comment": "Amazon Bedrock AgentCore Harness that runs every model call of the panel. Each review agent is one session: an isolated microVM with a snapshot of the commit under review uploaded by the runner, a shell and a file reader. Each judgment is a session with no tools. Prompt, model and limits are passed per invocation.",
+    "_comment": "Amazon Bedrock AgentCore Harness that runs every model call of the review agents. Each review agent is one session: an isolated microVM with a snapshot of the commit under review uploaded by the runner, a shell and a file reader. Each judgment is a session with no tools. Prompt, model and limits are passed per invocation.",
     "arn": "arn:aws:bedrock-agentcore:us-east-1:427978331970:harness/petclinic_review-Nv4X8hoAgh",
     "allowed_tools": ["shell", "read"],
     "max_iterations": 40,
