@@ -1,9 +1,11 @@
 """Client for the review panel's Amazon Bedrock AgentCore Harness.
 
-A seat runs as one harness session: an isolated microVM whose role can call the model and
-nothing else. The runner prepares it without the model, uploading a snapshot of the commit under
-review, so the session needs neither the repository's history nor a credential for it. Then the
-agent loop runs there with a shell and a file reader: it can read the code, not change the pull request.
+Every model call of the panel is one harness session: an isolated microVM whose role can call
+the model and nothing else. The runner prepares a seat's session without the model, uploading a
+snapshot of the commit under review, so the session needs neither the repository's history nor a
+credential for it. Then the agent loop runs there with a shell and a file reader: it can read the
+code, not change the pull request. The judge's session has no tools and no snapshot: it answers
+from its prompt alone.
 """
 
 import base64
@@ -48,8 +50,8 @@ def client(config, profile=None):
     )
 
 
-def new_session(seat):
-    return f"review-{seat}-{uuid.uuid4()}"  # the service requires at least 33 characters
+def new_session(name):
+    return f"review-{name}-{uuid.uuid4()}"  # the service requires at least 33 characters
 
 
 def run_command(agentcore, arn, session, command, timeout):
@@ -98,9 +100,11 @@ def checkout(agentcore, arn, session, snapshot):
     run(UNPACK.format(work=WORK, archive=ARCHIVE, tree=tree, digest=hashlib.sha256(archive).hexdigest()))
 
 
-def invoke(agentcore, config, session, system_prompt, prompt, model_id):
-    """One turn of the agent loop. Returns (text after the last tool call, stop reason, usage)."""
-    limits = config["harness"]
+def invoke(agentcore, config, session, system_prompt, prompt, model_id, overrides=None):
+    """One turn of the agent loop. Returns (text after the last tool call, stop reason, usage).
+
+    overrides replaces entries of the harness limits for this call, such as the allowed tools."""
+    limits = {**config["harness"], **(overrides or {})}
     response = agentcore.invoke_harness(
         harnessArn=limits["arn"],
         runtimeSessionId=session,
@@ -135,10 +139,27 @@ def invoke(agentcore, config, session, system_prompt, prompt, model_id):
     return "".join(text).strip(), stop_reason, {**usage, "tool_calls": tools}
 
 
-def add_usage(total, usage):
-    for key, value in usage.items():
-        total[key] = total.get(key, 0) + value
-    return total
+RETRY = "Your last reply was not the required JSON object ({error}). Reply again with only the JSON object."
+
+
+def ask(agentcore, config, session, system_prompt, prompt, model_id, parse, overrides=None):
+    """Ask for a JSON object and parse it, asking once more in the same session when the reply is
+    not valid. parse(dict) returns the value or raises ValueError. Returns (value, usage)."""
+    usage, message = {}, prompt
+    for attempt in (1, 2):
+        text, stop_reason, turn = invoke(agentcore, config, session, system_prompt, message, model_id, overrides)
+        for key, value in turn.items():
+            usage[key] = usage.get(key, 0) + value
+        if stop_reason != "end_turn":
+            raise RuntimeError(f"the model did not finish ({stop_reason})")
+        try:
+            return parse(json_object(text)), usage
+        except ValueError as e:  # not JSON, or not the schema; pydantic's error is a ValueError too
+            # Only the kind of error, never the reply's own text, goes into the log and the next message.
+            error = " ".join(str([(x["loc"], x["msg"]) for x in e.errors()] if hasattr(e, "errors") else e).split())[:300]
+            print(f"reply {attempt} was not valid: {error}", flush=True)
+            message = RETRY.format(error=error)
+    raise RuntimeError("no valid reply")
 
 
 def json_object(text):

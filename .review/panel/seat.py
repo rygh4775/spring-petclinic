@@ -66,8 +66,6 @@ When the review is complete, reply with one JSON object and nothing else: no pro
 
 Reply {{"findings": []}} when you found nothing."""
 
-RETRY = "Your last reply was not the required JSON object ({error}). Reply again with only the JSON object."
-
 
 def review(agentcore, config, seat, system_prompt, prompt, model_id, archive):
     """Run the seat once on a fresh session. Returns (Review, usage); raises when no valid review comes back."""
@@ -76,20 +74,7 @@ def review(agentcore, config, seat, system_prompt, prompt, model_id, archive):
         harness.checkout(agentcore, config["harness"]["arn"], session, archive)
     except RuntimeError as e:  # not the model's failure: stop here instead of trying the next model
         raise SystemExit(f"seat {seat}: {e}")
-    usage, message = {}, prompt
-    for attempt in (1, 2):
-        text, stop_reason, turn = harness.invoke(agentcore, config, session, system_prompt, message, model_id)
-        harness.add_usage(usage, turn)
-        if stop_reason != "end_turn":
-            raise RuntimeError(f"the seat did not finish ({stop_reason})")
-        try:
-            return Review.model_validate(harness.json_object(text)), usage
-        except ValueError as e:  # not JSON, or not the schema; pydantic's error is a ValueError too
-            # Only the kind of error, never the reply's own text, goes into the log and the next message.
-            error = " ".join(str([(x["loc"], x["msg"]) for x in e.errors()] if hasattr(e, "errors") else e).split())[:300]
-            print(f"reply {attempt} was not a valid review: {error}", flush=True)
-            message = RETRY.format(error=error)
-    raise RuntimeError("the seat returned no valid review")
+    return harness.ask(agentcore, config, session, system_prompt, prompt, model_id, Review.model_validate)
 
 
 def main():

@@ -67,12 +67,6 @@ def run_with_fallback(models, avoid_family, call):
     raise last_error
 
 
-def bedrock_model(model_id, region, max_tokens=8000):
-    from strands.models import BedrockModel
-
-    return BedrockModel(model_id=model_id, region_name=region, max_tokens=max_tokens)
-
-
 class RepoReader:
     """Read-only, path-confined access to a checked-out repository."""
 
