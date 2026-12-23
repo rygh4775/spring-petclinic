@@ -22,18 +22,19 @@ ARCHIVE = "/tmp/work/snapshot.zip"
 CHUNK = 60000  # characters of base64 per command; the service accepts commands up to 65536 characters
 MAX_ARCHIVE_BYTES = 20_000_000
 
-# One command per line and no && lists, so `set -e` stops at the first failure.
+# One command per line and no && lists, so `set -e` stops at the first failure. Both can run twice: the SDK may resend a request.
 PREPARE = """set -eu
 rm -rf /tmp/work
 mkdir -p {work}
 """
 
 UNPACK = """set -eu
+rm -rf {work}
+mkdir -p {work}
 cat {archive}.[0-9]* > {archive}.b64
 base64 -d {archive}.b64 > {archive}
 echo "{digest}  {archive}" | sha256sum -c - > /dev/null
 unzip -q {archive} -d {work}
-rm -f {archive} {archive}.*
 """
 
 
@@ -80,7 +81,9 @@ def snapshot(repo, sha):
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
         for entry in git("ls-tree", "-r", "-z", sha).split(b"\0"):
             if b" blob " in entry.split(b"\t")[0]:  # not a submodule
-                archive.writestr(os.fsdecode(entry.split(b"\t", 1)[1]), git("cat-file", "blob", entry.split()[2].decode()))
+                info = zipfile.ZipInfo(os.fsdecode(entry.split(b"\t", 1)[1]))
+                info.external_attr = int(entry.split()[0], 8) << 16  # the Git mode: executable bit, symbolic link
+                archive.writestr(info, git("cat-file", "blob", entry.split()[2].decode()), zipfile.ZIP_DEFLATED)
     if buffer.tell() > MAX_ARCHIVE_BYTES:
         raise ValueError(f"the snapshot is larger than {MAX_ARCHIVE_BYTES} bytes")
     return buffer.getvalue()

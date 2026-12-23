@@ -85,7 +85,8 @@ def review(agentcore, config, seat, system_prompt, prompt, model_id, archive):
         try:
             return Review.model_validate(harness.json_object(text)), usage
         except ValueError as e:  # not JSON, or not the schema; pydantic's error is a ValueError too
-            error = " ".join(str(e).split())[:300]
+            # Only the kind of error, never the reply's own text, goes into the log and the next message.
+            error = " ".join(str([(x["loc"], x["msg"]) for x in e.errors()] if hasattr(e, "errors") else e).split())[:300]
             print(f"reply {attempt} was not a valid review: {error}", flush=True)
             message = RETRY.format(error=error)
     raise RuntimeError("the seat returned no valid review")
@@ -148,8 +149,8 @@ def main():
     )
     print(f"{len(results)} finding(s) written to {args.output}; usage={usage}")
     for f in findings:
-        # Model text goes to the job log on one line, so it cannot start a workflow command.
-        print(f"  [{f['severity']}/{f['origin']}] {' '.join((f['file'] + ':' + str(f['start_line']) + ' ' + f['title']).split())}")
+        title = " ".join(f"{f['file']}:{f['start_line']} {f['title']}".split())  # model text: one line, so no workflow command
+        print(f"  [{f['severity']}/{f['origin']}] {title}")
     return 0
 
 

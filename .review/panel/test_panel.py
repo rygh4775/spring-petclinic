@@ -213,9 +213,7 @@ class PanelTest(unittest.TestCase):
 
 
 class FakeAgentCore:
-    """Stands in for the bedrock-agentcore client: replays scripted replies and records the calls.
-
-    Session commands really run, in a local shell with /tmp/work mapped to a temporary directory."""
+    """Replays scripted replies; session commands really run, with /tmp/work mapped to a temporary directory."""
 
     def __init__(self, replies, root, fail_on=None):
         self.replies, self.root, self.fail_on, self.calls = list(replies), root, fail_on, []
@@ -225,7 +223,7 @@ class FakeAgentCore:
         command = kwargs["body"]["command"].replace("/tmp/work", self.root)
         if self.fail_on and self.fail_on in command:
             command = "echo boom >&2; exit 7"
-        for _ in range(2 if "printf %s" in command else 1):  # an upload request may arrive twice
+        for _ in range(1 if self.fail_on else 2):  # every request may arrive twice
             done = subprocess.run(["bash", "-c", command], capture_output=True, text=True)
         return {"stream": [{"chunk": {"contentDelta": {"stdout": done.stdout, "stderr": done.stderr}}}, {"chunk": {"contentStop": {"exitCode": done.returncode}}}]}
 
@@ -253,6 +251,8 @@ class HarnessSeatTest(unittest.TestCase):
         os.makedirs(os.path.join(self.repo, "src"))
         with open(os.path.join(self.repo, FILE), "w", encoding="utf-8") as f:
             f.write(CONTENT)
+        os.chmod(os.path.join(self.repo, FILE), 0o755)
+        os.symlink(FILE, os.path.join(self.repo, "link"))
         with open(os.path.join(self.repo, ".gitattributes"), "w", encoding="utf-8") as f:
             f.write("src export-ignore\n")  # must not hide the file from the seat
         git = ["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@example.com"]
@@ -271,9 +271,9 @@ class HarnessSeatTest(unittest.TestCase):
     def test_local_commit_is_unpacked_in_the_session_and_the_last_reply_becomes_the_review(self):
         with mock.patch.object(harness, "CHUNK", 64):  # several upload commands even for a small snapshot
             client, (result, usage) = self.review((json.dumps({"findings": [self.FINDING]}), "end_turn"))
-        with open(os.path.join(self.session, "repo", FILE), encoding="utf-8") as f:
+        with open(os.path.join(self.session, "repo", "link"), encoding="utf-8") as f:
             self.assertEqual(f.read(), CONTENT)  # a commit that exists only in the runner's checkout
-        self.assertEqual(os.listdir(self.session), ["repo"])
+        self.assertTrue(os.path.islink(os.path.join(self.session, "repo", "link")) and os.access(os.path.join(self.session, "repo", FILE), os.X_OK))
         self.assertEqual(result.findings[0].file, FILE)
         self.assertEqual(usage, {"inputTokens": 10, "outputTokens": 5, "tool_calls": 1})
         kinds = [kind for kind, _ in client.calls]
@@ -314,8 +314,7 @@ class HarnessSeatTest(unittest.TestCase):
 
     def test_installed_sdk_has_the_operations_and_parameters_the_client_sends(self):
         model = harness.client(self.CONFIG).meta.service_model
-        sent = {"harnessArn", "runtimeSessionId", "systemPrompt", "messages", "model", "allowedTools", "maxIterations", "maxTokens", "timeoutSeconds"}
-        self.assertLessEqual(sent, set(model.operation_model("InvokeHarness").input_shape.members))
+        self.assertLessEqual({"harnessArn", "runtimeSessionId", "systemPrompt", "messages", "model", "allowedTools", "maxIterations", "maxTokens", "timeoutSeconds"}, set(model.operation_model("InvokeHarness").input_shape.members))
         command = model.operation_model("InvokeAgentRuntimeCommand").input_shape.members
         self.assertLessEqual({"agentRuntimeArn", "runtimeSessionId", "body"}, set(command))
         self.assertLessEqual({"command", "timeout"}, set(command["body"].members))
