@@ -30,6 +30,11 @@ def read_json(path):
     return None
 
 
+def old_name(key, value):
+    """The same value under the name the existing tables read. Removed once they are recreated with the new columns."""
+    return {key: value}
+
+
 def finding_record(result, status=None):
     props = result.get("properties", {})
     verification = props.get("verification", {})
@@ -47,6 +52,7 @@ def finding_record(result, status=None):
         "file": location.get("artifactLocation", {}).get("uri"),
         "line": location.get("region", {}).get("startLine"),
         "also_reported_by": [other.get("review_agent") for other in props.get("also_reported_by", [])],
+        **old_name("seat", props.get("review_agent")),
     }
 
 
@@ -75,6 +81,7 @@ def build(gate, gate_input, report, verified, key):
         review_agents.append({
             **key,
             "review_agent": name,
+            **old_name("seat", name),
             "model": review_agent.get("model"),
             "author_family": review_agent.get("author_family"),
             "input_tokens": usage.get("inputTokens", 0) + usage.get("cacheReadInputTokens", 0)
@@ -102,6 +109,7 @@ def build(gate, gate_input, report, verified, key):
         "gates_result": gate_input.get("gates_result"),
         "panel_ran": gate_input.get("panel_ran"),
         "missing_review_agents": gate_input.get("missing_review_agents") or [],
+        **old_name("missing_seats", gate_input.get("missing_review_agents") or []),
         "test_only": gate_input.get("test_only"),
         "test_admitted": admission.get("admitted") if isinstance(admission, dict) else None,
         "files_changed": change.get("files"),

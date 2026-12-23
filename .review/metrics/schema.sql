@@ -1,9 +1,13 @@
 -- Tables over the metrics records that the policy-gate job stores (see .review/scripts/metrics.py).
--- Run each statement in the Athena workgroup petclinic-review.
+-- Run each statement in the Athena workgroup petclinic-review. Every table is dropped and created again, so a
+-- changed definition always reaches the catalog; the tables are external, so dropping one keeps its records.
+-- A renamed column reads the JSON key of the same name: rewrite the stored records with the new key first.
 
 CREATE DATABASE IF NOT EXISTS petclinic_review;
 
-CREATE EXTERNAL TABLE IF NOT EXISTS petclinic_review.runs (
+DROP TABLE IF EXISTS petclinic_review.runs;
+
+CREATE EXTERNAL TABLE petclinic_review.runs (
   commit_sha string, run_id string, pr int, recorded_at timestamp,
   base string, merge_commit string, tier string,
   allowed boolean, enforced boolean, fast_path boolean, required_approvals int,
@@ -20,7 +24,9 @@ ROW FORMAT SERDE 'org.openx.data.jsonserde.JsonSerDe'
 WITH SERDEPROPERTIES ('ignore.malformed.json' = 'true')
 LOCATION 's3://petclinic-gated-review-findings-427978331970/findings/_metrics/runs/';
 
-CREATE EXTERNAL TABLE IF NOT EXISTS petclinic_review.review_agents (
+DROP TABLE IF EXISTS petclinic_review.review_agents;
+
+CREATE EXTERNAL TABLE petclinic_review.review_agents (
   commit_sha string, run_id string, pr int, recorded_at timestamp,
   review_agent string, model string, author_family string,
   input_tokens bigint, output_tokens bigint,
@@ -30,7 +36,9 @@ ROW FORMAT SERDE 'org.openx.data.jsonserde.JsonSerDe'
 WITH SERDEPROPERTIES ('ignore.malformed.json' = 'true')
 LOCATION 's3://petclinic-gated-review-findings-427978331970/findings/_metrics/review_agents/';
 
-CREATE EXTERNAL TABLE IF NOT EXISTS petclinic_review.findings (
+DROP TABLE IF EXISTS petclinic_review.findings;
+
+CREATE EXTERNAL TABLE petclinic_review.findings (
   commit_sha string, run_id string, pr int, recorded_at timestamp, tier string,
   review_agent string, model string, severity string, origin string,
   status string, verdict string, confidence double, judge_model string,

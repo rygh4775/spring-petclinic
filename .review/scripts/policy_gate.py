@@ -58,7 +58,9 @@ def load_findings(verified_dir):
                 "title": r["message"]["text"],
             }
         )
-    return True, findings, report.get("missing_review_agents", [])
+    if "missing_review_agents" not in report:  # an unknown report must not read as a complete review
+        raise SystemExit("report.json does not say which review agents are missing; it is not in this version's format")
+    return True, findings, report["missing_review_agents"]
 
 
 def load_json(path):
