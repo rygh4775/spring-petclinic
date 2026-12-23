@@ -291,7 +291,7 @@ class MetricsTest(unittest.TestCase):
     def test_finding_shared_by_seats_counts_for_each_of_them(self):
         _, seats, findings = self.build()
         self.assertEqual([f["status"] for f in findings], ["verified", "needs_human", "rejected"])
-        self.assertEqual(findings[0]["title"], "제목 둘째 줄")
+        self.assertNotIn("title", findings[0])  # model text stays in the review artifacts
         by_seat = {seat["seat"]: seat for seat in seats}
         self.assertEqual((by_seat["correctness"]["reported"], by_seat["correctness"]["accepted"]), (2, 1))
         self.assertEqual([by_seat["security"][k] for k in ("reported", "accepted", "rejected")], [2, 1, 1])

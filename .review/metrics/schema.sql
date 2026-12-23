@@ -34,7 +34,7 @@ CREATE EXTERNAL TABLE IF NOT EXISTS petclinic_review.findings (
   commit_sha string, run_id string, pr int, recorded_at timestamp, tier string,
   seat string, model string, severity string, origin string,
   status string, verdict string, confidence double, judge_model string,
-  file string, line int, title string, also_reported_by array<string>
+  file string, line int, also_reported_by array<string>
 )
 ROW FORMAT SERDE 'org.openx.data.jsonserde.JsonSerDe'
 WITH SERDEPROPERTIES ('ignore.malformed.json' = 'true')

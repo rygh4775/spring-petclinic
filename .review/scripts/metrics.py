@@ -6,7 +6,7 @@ the same facts as one JSON object per line, in three files:
 
   runs.json      one line: the policy decision, tier, change size, provenance and counts
   seats.json     one line per panel seat: model, token usage, findings reported
-  findings.json  one line per finding: seat, severity, origin and what verification made of it
+  findings.json  one line per finding: seat, severity, origin and its verification, without the model's text
 
 Usage: metrics.py --gate <dir with gate.json and input.json> [--verified <dir with verified.sarif
                   and report.json>] --commit <pr head sha> --run <run id>-<attempt>
@@ -46,7 +46,6 @@ def finding_record(result, status=None):
         "judge_model": verification.get("judge_model"),
         "file": location.get("artifactLocation", {}).get("uri"),
         "line": location.get("region", {}).get("startLine"),
-        "title": " ".join(str(result.get("message", {}).get("text", "")).split()),
         "also_reported_by": [other.get("seat") for other in props.get("also_reported_by", [])],
     }
 
