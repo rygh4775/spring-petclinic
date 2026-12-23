@@ -40,12 +40,12 @@ def finding_block(result, repo, head):
     path, region = location["artifactLocation"]["uri"], location["region"]
     start, end = region["startLine"], region.get("endLine", region["startLine"])
     link = f"https://github.com/{repo}/blob/{head}/{path}#L{start}" + (f"-L{end}" if end != start else "")
-    seats = [props["seat"]] + [s["seat"] for s in props.get("also_reported_by", [])]
+    review_agents = [props["review_agent"]] + [s["review_agent"] for s in props.get("also_reported_by", [])]
     verification = props.get("verification", {})
     origin = "이번 변경으로 발생" if props["origin"] == "introduced" else "기존 문제"
     lines = [
         f"**{clean(result['message']['text'])}**",
-        f"[`{path}:{start}`]({link}) · {origin} · 좌석: {', '.join(seats)}",
+        f"[`{path}:{start}`]({link}) · {origin} · 리뷰 에이전트: {', '.join(review_agents)}",
         "",
         clean(props["explanation"]),
     ]
@@ -109,10 +109,10 @@ def panel_section(report, results, repo):
 
     important, minor, human = pick("verified", "important"), pick("verified", "minor"), pick("needs_human")
     parts = [f"## AI 리뷰 패널: important {len(important)}건, minor {len(minor)}건"]
-    if report.get("missing_seats"):
+    if report.get("missing_review_agents"):
         parts += [
             "",
-            f"> **리뷰 미완료:** 다음 좌석이 결과를 내지 못했습니다: {', '.join(report['missing_seats'])}. "
+            f"> **리뷰 미완료:** 다음 리뷰 에이전트가 결과를 내지 못했습니다: {', '.join(report['missing_review_agents'])}. "
             "해당 영역은 리뷰되지 않았습니다.",
         ]
     for title, group in (("Important", important), ("Minor", minor), ("사람의 판단 필요", human)):
@@ -120,12 +120,12 @@ def panel_section(report, results, repo):
             parts += ["", f"### {title}"]
             for result in group:
                 parts += ["", finding_block(result, repo, link_sha), "", "---"]
-    if not (important or minor or human) and not report.get("missing_seats"):
+    if not (important or minor or human) and not report.get("missing_review_agents"):
         parts += ["", "패널이 검증된 발견 사항을 보고하지 않았습니다. 패널이 찾지 못했다는 뜻이지, 문제가 없다는 뜻은 아닙니다."]
-    seats = ", ".join(f"{s.get('seat')} ({s.get('model')})" for s in report.get("seats", []))
+    review_agents = ", ".join(f"{s.get('review_agent')} ({s.get('model')})" for s in report.get("review_agents", []))
     parts += [
         "",
-        f"<sub>좌석: {seats or '없음'}. 보고 {counts['reported']}건, 인용 불일치로 폐기 "
+        f"<sub>리뷰 에이전트: {review_agents or '없음'}. 보고 {counts['reported']}건, 인용 불일치로 폐기 "
         f"{counts['discarded_unanchored']}건, 중복 묶음 {counts['grouped_duplicates']}건, 판정 모델이 기각 "
         f"{counts['rejected_by_judge']}건.</sub>",
     ]

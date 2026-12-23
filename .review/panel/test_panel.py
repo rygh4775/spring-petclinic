@@ -24,7 +24,7 @@ FILE = "src/A.java"
 CONTENT = "class A {\n\tint page(int p) {\n\t\treturn p - 1;\n\t}\n}\n"
 
 
-def result(start=3, quote="return p - 1;", seat="correctness", severity="important", path=FILE, end=None):
+def result(start=3, quote="return p - 1;", review_agent="correctness", severity="important", path=FILE, end=None):
     finding = {
         "file": path,
         "start_line": start,
@@ -35,7 +35,7 @@ def result(start=3, quote="return p - 1;", seat="correctness", severity="importa
         "title": "t",
         "explanation": "e",
     }
-    return common.sarif_result(finding, seat, "us.anthropic.claude-sonnet-5-5")
+    return common.sarif_result(finding, review_agent, "us.anthropic.claude-sonnet-5-5")
 
 
 class PanelTest(unittest.TestCase):
@@ -104,21 +104,21 @@ class PanelTest(unittest.TestCase):
         r["properties"]["verification"] = {"status": status}
         return r
 
-    def test_overlapping_findings_from_different_seats_are_grouped(self):
-        grouped = verify.group_reports([self.judged(seat="operations", severity="minor"), self.judged(seat="security")])
+    def test_overlapping_findings_from_different_review_agents_are_grouped(self):
+        grouped = verify.group_reports([self.judged(review_agent="operations", severity="minor"), self.judged(review_agent="security")])
         self.assertEqual(len(grouped), 1)
-        self.assertEqual(grouped[0]["properties"]["seat"], "security")
-        self.assertEqual(grouped[0]["properties"]["also_reported_by"][0]["seat"], "operations")
+        self.assertEqual(grouped[0]["properties"]["review_agent"], "security")
+        self.assertEqual(grouped[0]["properties"]["also_reported_by"][0]["review_agent"], "operations")
 
-    def test_findings_from_the_same_seat_stay_separate(self):
+    def test_findings_from_the_same_review_agent_stay_separate(self):
         self.assertEqual(len(verify.group_reports([self.judged(), self.judged()])), 2)
 
     def test_findings_with_different_status_stay_separate(self):
-        grouped = verify.group_reports([self.judged(seat="security"), self.judged("needs_human", seat="operations")])
+        grouped = verify.group_reports([self.judged(review_agent="security"), self.judged("needs_human", review_agent="operations")])
         self.assertEqual(len(grouped), 2)
 
     def test_findings_on_different_lines_stay_separate(self):
-        other = self.judged(start=2, quote="int page(int p) {", seat="security")
+        other = self.judged(start=2, quote="int page(int p) {", review_agent="security")
         self.assertEqual(len(verify.group_reports([other, self.judged()])), 2)
 
     def test_routing_thresholds(self):
@@ -161,7 +161,7 @@ class PanelTest(unittest.TestCase):
             "head": "a" * 40,
             "tier": "T2",
             "change_size": "1 file changed",
-            "seats": [],
+            "review_agents": [],
             "counts": {"reported": 1, "discarded_unanchored": 0, "grouped_duplicates": 0, "rejected_by_judge": 0},
         }
         body = comment.build_body(None, report, [r], "o/r")
@@ -204,7 +204,7 @@ class PanelTest(unittest.TestCase):
         r["properties"]["explanation"] = "x" * 5000
         report = {
             "head": "a" * 40,
-            "seats": [],
+            "review_agents": [],
             "counts": {"reported": 1, "discarded_unanchored": 0, "grouped_duplicates": 0, "rejected_by_judge": 0},
         }
         body = comment.build_body(None, report, [r] * 30, "o/r")
@@ -241,7 +241,7 @@ class FakeAgentCore:
         }
 
 
-class HarnessSeatTest(unittest.TestCase):
+class HarnessReviewAgentTest(unittest.TestCase):
     CONFIG = {"region": "us-east-1", "harness": {"arn": "arn:h", "allowed_tools": ["shell", "read"], "max_iterations": 3, "max_tokens": 100, "timeout_seconds": 60}}
     FINDING = {"file": FILE, "start_line": 3, "end_line": 3, "quoted_code": "return p - 1;", "severity": "minor", "origin": "introduced", "title": "t", "explanation": "e"}
 
@@ -256,7 +256,7 @@ class HarnessSeatTest(unittest.TestCase):
         for name in (b"\xff.txt", b"\\xff.txt"):  # a name that is not UTF-8, and one that looks like its escaped form
             os.close(os.open(os.path.join(self.repo.encode(), name), os.O_CREAT))
         with open(os.path.join(self.repo, ".gitattributes"), "w", encoding="utf-8") as f:
-            f.write("src export-ignore\n")  # must not hide the file from the seat
+            f.write("src export-ignore\n")  # must not hide the file from the review agent
         git = ["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@example.com"]
         submodule = ["update-index", "--add", "--cacheinfo", "160000," + "1" * 40 + ",a blob b"]  # no file, and a misleading name
         for command in (["init", "-q"], ["add", "."], submodule, ["commit", "-q", "-m", "c"]):
@@ -296,7 +296,7 @@ class HarnessSeatTest(unittest.TestCase):
         self.assertEqual(first["runtimeSessionId"], second["runtimeSessionId"])
         self.assertIn("not the required JSON", second["messages"][0]["content"][0]["text"])
 
-    def test_seat_fails_without_a_valid_review(self):
+    def test_review_agent_fails_without_a_valid_review(self):
         wrong_schema = json.dumps({"findings": [dict(self.FINDING, severity="blocker")]})
         for replies in ([(wrong_schema, "end_turn")] * 2, [("[]", "end_turn")] * 2, [('{"findings": []}', "max_tokens")]):
             with self.assertRaises(RuntimeError):
@@ -322,7 +322,7 @@ class HarnessSeatTest(unittest.TestCase):
         self.assertLessEqual({"agentRuntimeArn", "runtimeSessionId", "body"}, set(command))
         self.assertLessEqual({"command", "timeout"}, set(command["body"].members))
 
-    def test_judge_runs_without_tools_in_its_own_session_and_avoids_the_seat_model_family(self):
+    def test_judge_runs_without_tools_in_its_own_session_and_avoids_the_review_agent_model_family(self):
         config = dict(self.CONFIG, judge={"models": ["us.openai.gpt-6.2-sol", "us.anthropic.claude-sonnet-5-5"], "max_tokens": 2000, "timeout_seconds": 120})
         with tempfile.TemporaryDirectory() as tmp:
             os.makedirs(os.path.join(tmp, "src"))

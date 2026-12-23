@@ -66,8 +66,16 @@ deny contains msg if {
 
 deny contains msg if {
 	limits.panel_required
-	count(input.missing_seats) > 0
-	msg := sprintf("결과를 내지 못한 패널 좌석이 있습니다: %v", [concat(", ", input.missing_seats)])
+	count(input.missing_review_agents) > 0
+	msg := sprintf("결과를 내지 못한 리뷰 에이전트가 있습니다: %v", [concat(", ", input.missing_review_agents)])
+}
+
+# An input that does not say which review agents are missing is not read as a complete review.
+deny contains msg if {
+	limits.panel_required
+	input.panel_ran
+	not is_array(object.get(input, "missing_review_agents", null))
+	msg := "정책 입력에 누락된 리뷰 에이전트 목록이 없습니다. 이 버전의 형식이 아닙니다"
 }
 
 # Evidence every tier requires: a commit written by an agent says which agent and model wrote

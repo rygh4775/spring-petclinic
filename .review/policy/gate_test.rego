@@ -8,7 +8,7 @@ base := {
 	"tier": "T2",
 	"gates_result": "success",
 	"panel_ran": true,
-	"missing_seats": [],
+	"missing_review_agents": [],
 	"change": {"lines_added": 20, "lines_deleted": 5},
 	"findings": [],
 }
@@ -65,9 +65,16 @@ test_missing_panel_blocks_t2_and_t3 if {
 	not t3.allow
 }
 
-test_missing_seat_blocks if {
-	d := gate.decision with input as object.union(base, {"missing_seats": ["security"]})
+test_missing_review_agent_blocks if {
+	d := gate.decision with input as object.union(base, {"missing_review_agents": ["security"]})
 	not d.allow
+}
+
+test_input_without_the_missing_list_blocks if {
+	d := gate.decision with input as object.remove(base, ["missing_review_agents"])
+	not d.allow
+	n := gate.decision with input as object.union(base, {"missing_review_agents": null})
+	not n.allow
 }
 
 test_failed_gates_block_even_t1 if {
