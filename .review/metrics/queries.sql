@@ -95,7 +95,7 @@ SELECT CASE WHEN changed_lines <= 50 THEN '1: up to 50'
        round(avg(minor), 1) AS avg_minor,
        round(100.0 * count_if(allowed) / count(*), 1) AS allowed_pct
 FROM petclinic_review.runs
-WHERE panel_ran
+WHERE review_agents_ran
 GROUP BY 1
 ORDER BY 1;
 
