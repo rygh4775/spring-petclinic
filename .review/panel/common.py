@@ -1,4 +1,4 @@
-"""Shared pieces of the AI review panel: configuration, model choice, read-only repository tools and SARIF helpers."""
+"""Shared pieces of the AI review panel: configuration, model choice, read-only repository access and SARIF helpers."""
 
 import json
 import os
@@ -67,12 +67,6 @@ def run_with_fallback(models, avoid_family, call):
     raise last_error
 
 
-def bedrock_model(model_id, region, max_tokens=8000):
-    from strands.models import BedrockModel
-
-    return BedrockModel(model_id=model_id, region_name=region, max_tokens=max_tokens)
-
-
 class RepoReader:
     """Read-only, path-confined access to a checked-out repository."""
 
@@ -136,28 +130,6 @@ class RepoReader:
                 file = Path(current) / name
                 if not file.is_symlink() and file.stat().st_size < 1_000_000:
                     yield file
-
-
-def make_tools(reader):
-    """Wrap a RepoReader as Strands tools."""
-    from strands import tool
-
-    @tool
-    def read_file(path: str, start_line: int = 1, end_line: int = 400) -> str:
-        """Read a file from the repository with line numbers. Path is relative to the repository root. At most 800 lines are returned per call."""
-        return reader.read_file(path, start_line, end_line)
-
-    @tool
-    def list_dir(path: str = ".") -> str:
-        """List the entries of a directory in the repository. Path is relative to the repository root."""
-        return reader.list_dir(path)
-
-    @tool
-    def search(pattern: str, path: str = ".") -> str:
-        """Search repository text files for a Python regular expression. Path (a file or directory, relative to the repository root) limits the search. Returns file:line: text."""
-        return reader.search(pattern, path)
-
-    return [read_file, list_dir, search]
 
 
 def sarif_result(finding, seat, model_id):

@@ -3,6 +3,14 @@
   "region": "us-east-1",
   "max_diff_chars": 60000,
   "max_findings_per_seat": 12,
+  "harness": {
+    "_comment": "Amazon Bedrock AgentCore Harness that runs every model call of the panel. Each seat is one session: an isolated microVM with a snapshot of the commit under review uploaded by the runner, a shell and a file reader. Each judgment is a session with no tools. Prompt, model and limits are passed per invocation.",
+    "arn": "arn:aws:bedrock-agentcore:us-east-1:427978331970:harness/petclinic_review-Nv4X8hoAgh",
+    "allowed_tools": ["shell", "read"],
+    "max_iterations": 40,
+    "max_tokens": 16000,
+    "timeout_seconds": 600
+  },
   "seats": {
     "correctness": {
       "prompt": "prompts/correctness.md",
@@ -19,6 +27,8 @@
   },
   "judge": {
     "models": ["us.openai.gpt-6.2-sol", "us.anthropic.claude-sonnet-5-5"],
+    "max_tokens": 2000,
+    "timeout_seconds": 120,
     "valid_threshold": 0.7,
     "invalid_threshold": 0.7
   }

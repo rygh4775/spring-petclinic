@@ -163,7 +163,7 @@ jobs:
           path: ${{ runner.temp }}/findings
           if-no-files-found: ignore
 
-  # One build per seat. Each seat is a fresh agent session with read-only access to the checkout,
+  # One build per seat. Each seat is a fresh Amazon Bedrock AgentCore Harness session with its own checkout,
   # and it only runs once the deterministic gates have passed.
   review-panel:
     needs: [ risk-tier, deterministic-gates ]
