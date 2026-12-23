@@ -51,7 +51,7 @@ public class PetTypeFormatter implements Formatter<PetType> {
 	public PetType parse(String text, Locale locale) throws ParseException {
 		return this.types.findPetTypes()
 			.stream()
-			.filter(type -> !Objects.equals(type.getName(), text))
+			.filter(type -> Objects.equals(type.getName(), text))
 			.findFirst()
 			.orElseThrow(() -> new ParseException("type not found: " + text, 0));
 	}
