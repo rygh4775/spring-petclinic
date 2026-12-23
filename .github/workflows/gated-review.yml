@@ -1,6 +1,6 @@
 # Gated review pipeline for pull requests, running on the CodeBuild-hosted runner.
 # Stage 1: deterministic risk tier + deterministic gates (secrets, SAST, build, SCA, IaC).
-# Stage 2: AI review panel (one build per seat) and two-stage verification.
+# Stage 2: AI review panel (one build per review agent) and two-stage verification.
 # Stage 3: deterministic policy gate (Open Policy Agent) on tier, change size and verified findings.
 # Stage 5: admission check for test-only changes (repeated runs and a coverage delta).
 # Stage 5: remediation agent for a failed deterministic gate (Amazon Bedrock AgentCore Harness).
@@ -264,7 +264,7 @@ jobs:
             --pr "$PR_NUMBER" --head "$PR_HEAD_SHA" --state failed \
             --detail "수정 단계가 오류로 끝났습니다. 워크플로 실행 로그를 확인하고 사람이 처리해야 합니다."
 
-  # One build per seat. Each seat is a fresh Amazon Bedrock AgentCore Harness session with its own checkout,
+  # One build per review agent. Each one is a fresh Amazon Bedrock AgentCore Harness session with its own checkout,
   # and it only runs once the deterministic gates have passed.
   review-panel:
     needs: [ risk-tier, deterministic-gates ]
@@ -272,7 +272,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        seat: [ correctness, security, operations ]
+        review_agent: [ correctness, security, operations ]
     runs-on:
       - codebuild-petclinic-gha-runner-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
@@ -291,22 +291,22 @@ jobs:
           fi
       - name: Set up panel environment
         run: bash "$REVIEW_SCRIPTS/setup_panel.sh"
-      - name: Run seat
+      - name: Run review agent
         env:
-          SEAT: ${{ matrix.seat }}
+          REVIEW_AGENT: ${{ matrix.review_agent }}
         run: |
-          "$PANEL_PYTHON" "$REVIEW_DIR/panel/seat.py" --seat "$SEAT" --repo "$PWD" \
-            --base "$BASE_SHA" --head "$HEAD_SHA" --output "$RUNNER_TEMP/panel/$SEAT.sarif"
+          "$PANEL_PYTHON" "$REVIEW_DIR/panel/review_agent.py" --review-agent "$REVIEW_AGENT" --repo "$PWD" \
+            --base "$BASE_SHA" --head "$HEAD_SHA" --output "$RUNNER_TEMP/panel/$REVIEW_AGENT.sarif"
       - uses: actions/upload-artifact@v7.0.2
         with:
-          name: panel-${{ matrix.seat }}
+          name: panel-${{ matrix.review_agent }}
           path: ${{ runner.temp }}/panel
 
-  # Verifies the seats' findings (deterministic anchor check, then a bounded judgment) and hands
+  # Verifies the review agents' findings (deterministic anchor check, then a bounded judgment) and hands
   # the verified set to the policy gate. It reports; it never approves or blocks.
   verify-findings:
     needs: [ risk-tier, deterministic-gates, review-panel ]
-    # Runs even when a seat failed, so the seats that did report are still verified and the
+    # Runs even when a review agent failed, so the ones that did report are still verified and the
     # missing ones are called out instead of being read as a clean review.
     if: ${{ !cancelled() && needs.deterministic-gates.result == 'success' && needs.risk-tier.outputs.tier != 'T1' }}
     runs-on:
@@ -338,7 +338,7 @@ jobs:
         run: |
           "$PANEL_PYTHON" "$REVIEW_DIR/panel/verify.py" --repo "$PWD" --base "$BASE_SHA" --head "$HEAD_SHA" \
             --findings "$RUNNER_TEMP/panel" --output "$RUNNER_TEMP/verified" --tier "$TIER" \
-            --expected-seats correctness,security,operations
+            --expected-review-agents correctness,security,operations
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
@@ -355,7 +355,7 @@ jobs:
           # Keyed by commit, then by run and attempt, so a re-run never mixes with an earlier one.
           prefix="s3://$FINDINGS_BUCKET/findings/$PR_HEAD_SHA/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           aws s3 cp --recursive "$RUNNER_TEMP/verified" "$prefix/"
-          aws s3 cp --recursive "$RUNNER_TEMP/panel" "$prefix/seats/"
+          aws s3 cp --recursive "$RUNNER_TEMP/panel" "$prefix/review-agents/"
 
   # Admission check for changes that only add or change tests. Tests an agent generates against
   # existing code record what the code does today, so they are admitted like untrusted
@@ -546,7 +546,7 @@ jobs:
           run="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           python3 "$GATE_ROOT/scripts/metrics.py" --gate "$RUNNER_TEMP/gate" --verified "$RUNNER_TEMP/verified" \
             --commit "$PR_HEAD_SHA" --run "$run" --pr "$PR_NUMBER" --output "$RUNNER_TEMP/metrics"
-          for kind in seats findings runs; do
+          for kind in review_agents findings runs; do
             [ -f "$RUNNER_TEMP/metrics/$kind.json" ] || continue
             aws s3 cp "$RUNNER_TEMP/metrics/$kind.json" \
               "s3://$FINDINGS_BUCKET/findings/_metrics/$kind/$PR_HEAD_SHA-$run.json"

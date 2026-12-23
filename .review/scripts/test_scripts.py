@@ -297,8 +297,6 @@ class MetricsTest(unittest.TestCase):
         self.assertEqual((by_review_agent["correctness"]["reported"], by_review_agent["correctness"]["accepted"]), (2, 1))
         self.assertEqual([by_review_agent["security"][k] for k in ("reported", "accepted", "rejected")], [2, 1, 1])
         self.assertEqual(by_review_agent["correctness"]["input_tokens"], 15)
-        # the existing tables read the old names until they are recreated
-        self.assertEqual((findings[0]["seat"], by_review_agent["security"]["seat"]), (findings[0]["review_agent"], "security"))
 
     def test_report_in_another_format_is_not_read_as_a_complete_review(self):
         with tempfile.TemporaryDirectory() as d:

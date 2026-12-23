@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import comment  # noqa: E402
 import common  # noqa: E402
 import harness  # noqa: E402
-import seat  # noqa: E402
+import review_agent  # noqa: E402
 import verify  # noqa: E402
 
 FILE = "src/A.java"
@@ -269,7 +269,7 @@ class HarnessReviewAgentTest(unittest.TestCase):
 
     def review(self, *replies, **kwargs):
         client = FakeAgentCore(replies, self.session, **kwargs)
-        return client, seat.review(client, self.CONFIG, "security", "system", "prompt", "us.openai.gpt-6.2-sol", self.archive)
+        return client, review_agent.review(client, self.CONFIG, "security", "system", "prompt", "us.openai.gpt-6.2-sol", self.archive)
 
     def test_local_commit_is_unpacked_in_the_session_and_the_last_reply_becomes_the_review(self):
         with mock.patch.object(harness, "CHUNK", 64):  # several upload commands even for a small snapshot
