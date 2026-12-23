@@ -11,7 +11,6 @@ import base64
 import hashlib
 import io
 import json
-import os
 import re
 import subprocess
 import uuid
@@ -81,7 +80,7 @@ def snapshot(repo, sha):
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
         for entry in git("ls-tree", "-r", "-z", sha).split(b"\0"):
             if b" blob " in entry.split(b"\t")[0]:  # not a submodule
-                info = zipfile.ZipInfo(os.fsdecode(entry.split(b"\t", 1)[1]))
+                info = zipfile.ZipInfo(entry.split(b"\t", 1)[1].decode("utf-8", "backslashreplace"))  # Git allows any bytes in a name
                 info.external_attr = int(entry.split()[0], 8) << 16  # the Git mode: executable bit, symbolic link
                 archive.writestr(info, git("cat-file", "blob", entry.split()[2].decode()), zipfile.ZIP_DEFLATED)
     if buffer.tell() > MAX_ARCHIVE_BYTES:

@@ -253,6 +253,7 @@ class HarnessSeatTest(unittest.TestCase):
             f.write(CONTENT)
         os.chmod(os.path.join(self.repo, FILE), 0o755)
         os.symlink(FILE, os.path.join(self.repo, "link"))
+        open(os.path.join(self.repo.encode(), b"\xff.txt"), "w").close()  # a name that is not UTF-8
         with open(os.path.join(self.repo, ".gitattributes"), "w", encoding="utf-8") as f:
             f.write("src export-ignore\n")  # must not hide the file from the seat
         git = ["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@example.com"]
