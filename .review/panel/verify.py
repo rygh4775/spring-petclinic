@@ -161,7 +161,7 @@ def main():
     parser.add_argument("--findings", required=True, help="Directory holding one SARIF file per review agent")
     parser.add_argument("--output", required=True, help="Directory for verified.sarif and report.json")
     parser.add_argument("--tier", default="")
-    parser.add_argument("--expected-review-agents", "--expected-seats", default="", help="Comma-separated review agents that should have reported")
+    parser.add_argument("--expected-review-agents", default="", help="Comma-separated review agents that should have reported")
     parser.add_argument("--skip-judge", action="store_true", help="Run only the deterministic stage")
     parser.add_argument("--profile", help="AWS profile, for running outside the pipeline")
     args = parser.parse_args()

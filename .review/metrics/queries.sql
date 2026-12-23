@@ -21,30 +21,30 @@ CROSS JOIN UNNEST(deny) AS t(reason)
 GROUP BY 1
 ORDER BY runs DESC;
 
--- name: seat_acceptance
--- Of the findings each seat reported, how many verification kept. A low rate means a noisy seat.
-SELECT seat, model,
+-- name: review_agent_acceptance
+-- Of the findings each review agent reported, how many verification kept. A low rate means a noisy review agent.
+SELECT review_agent, model,
        count(*) AS runs,
        sum(reported) AS reported,
        sum(accepted) AS accepted,
        sum(needs_human) AS needs_human,
        sum(rejected) AS rejected,
        round(100.0 * sum(accepted) / nullif(sum(accepted) + sum(needs_human) + sum(rejected), 0), 1) AS accepted_pct
-FROM petclinic_review.seats
-GROUP BY seat, model
-ORDER BY seat, model;
+FROM petclinic_review.review_agents
+GROUP BY review_agent, model
+ORDER BY review_agent, model;
 
--- name: seat_cost
--- Tokens each seat used, and tokens spent per finding that survived verification.
-SELECT seat, model,
+-- name: review_agent_cost
+-- Tokens each review agent used, and tokens spent per finding that survived verification.
+SELECT review_agent, model,
        count(*) AS runs,
        sum(input_tokens) AS input_tokens,
        sum(output_tokens) AS output_tokens,
        round(avg(input_tokens + output_tokens)) AS tokens_per_run,
        round(1.0 * sum(input_tokens + output_tokens) / nullif(sum(accepted), 0)) AS tokens_per_accepted_finding
-FROM petclinic_review.seats
-GROUP BY seat, model
-ORDER BY seat, model;
+FROM petclinic_review.review_agents
+GROUP BY review_agent, model
+ORDER BY review_agent, model;
 
 -- name: verdicts
 -- What verification made of the reported findings, by severity.
@@ -61,9 +61,9 @@ WHERE status = 'verified'
 GROUP BY origin, severity
 ORDER BY origin, severity;
 
--- name: seat_agreement
--- How often a verified finding was reported by more than one seat.
-SELECT cardinality(also_reported_by) + 1 AS seats_reporting, count(*) AS findings
+-- name: review_agent_agreement
+-- How often a verified finding was reported by more than one review agent.
+SELECT cardinality(also_reported_by) + 1 AS review_agents_reporting, count(*) AS findings
 FROM petclinic_review.findings
 WHERE status = 'verified'
 GROUP BY 1
