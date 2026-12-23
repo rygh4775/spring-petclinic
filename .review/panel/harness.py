@@ -8,15 +8,13 @@ agent loop runs there with a shell and a file reader: it can read the code, not 
 
 import base64
 import hashlib
-import io
 import json
 import re
 import subprocess
 import uuid
-import zipfile
 
 WORK = "/tmp/work/repo"
-ARCHIVE = "/tmp/work/snapshot.zip"
+ARCHIVE = "/tmp/work/snapshot.pack"
 CHUNK = 60000  # characters of base64 per command; the service accepts commands up to 65536 characters
 MAX_SNAPSHOT_BYTES = 20_000_000  # of the files, before compression: what the runner reads and the session unpacks
 
@@ -27,12 +25,13 @@ mkdir -p {work}
 """
 
 UNPACK = """set -eu
-rm -rf {work}
-mkdir -p {work}
 cat {archive}.[0-9]* > {archive}.b64
 base64 -d {archive}.b64 > {archive}
 echo "{digest}  {archive}" | sha256sum -c - > /dev/null
-unzip -q {archive} -d {work}
+rm -rf {work}
+git init -q {work}
+git -C {work} unpack-objects -q < {archive}
+git -C {work} read-tree -u --reset {tree}
 """
 
 
@@ -70,25 +69,21 @@ def run_command(agentcore, arn, session, command, timeout):
 
 
 def snapshot(repo, sha):
-    """The files of one commit as a zip archive, read from Git objects: `git archive` would apply the
-    commit's own export-ignore and export-subst attributes and so hide or rewrite files."""
+    """The tree of one commit as (tree id, Git pack): its files without history. Git itself checks it out
+    in the session, so names, modes and links are those of the commit, whatever its attributes say."""
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise ValueError(f"unexpected commit id: {sha}")
-    git = lambda *args: subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True).stdout
-    entries = [e.split(b"\t", 1) for e in git("ls-tree", "-r", "-l", "-z", sha).split(b"\0") if b" blob " in e]  # no submodules
-    if sum(int(meta.split()[3]) for meta, _ in entries) > MAX_SNAPSHOT_BYTES:  # checked before any file is read
+    git = lambda *args, **kwargs: subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, **kwargs).stdout
+    entries = [e.split(b"\t")[0].split() for e in git("ls-tree", "-r", "-l", "-z", sha).split(b"\0") if e]
+    if sum(int(size) for _, kind, _, size in entries if kind == b"blob") > MAX_SNAPSHOT_BYTES:  # before any file is read
         raise ValueError(f"the files of the commit are larger than {MAX_SNAPSHOT_BYTES} bytes")
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-        for meta, name in entries:
-            info = zipfile.ZipInfo(name.replace(b"\\", b"\\\\").decode("utf-8", "backslashreplace"))  # any bytes are a valid Git name; names stay distinct
-            info.external_attr = int(meta.split()[0], 8) << 16  # the Git mode: executable bit, symbolic link
-            archive.writestr(info, git("cat-file", "blob", meta.split()[2].decode()), zipfile.ZIP_DEFLATED)
-    return buffer.getvalue()
+    tree = git("rev-parse", sha + "^{tree}").decode().strip()
+    return tree, git("pack-objects", "--revs", "--stdout", "-q", input=tree.encode() + b"\n")
 
 
-def checkout(agentcore, arn, session, archive):
-    """Unpack a snapshot at WORK in the session, checking that it arrived intact."""
+def checkout(agentcore, arn, session, snapshot):
+    """Check out a snapshot at WORK in the session, checking that it arrived intact."""
+    tree, archive = snapshot
 
     def run(command):
         _, err, code = run_command(agentcore, arn, session, command, 120)
@@ -100,7 +95,7 @@ def checkout(agentcore, arn, session, archive):
     for number, start in enumerate(range(0, len(encoded), CHUNK)):
         # One file per chunk, so a request the SDK sends twice writes the same bytes. Base64 needs no quoting.
         run(f"printf %s '{encoded[start:start + CHUNK]}' > {ARCHIVE}.{number:05d}")
-    run(UNPACK.format(work=WORK, archive=ARCHIVE, digest=hashlib.sha256(archive).hexdigest()))
+    run(UNPACK.format(work=WORK, archive=ARCHIVE, tree=tree, digest=hashlib.sha256(archive).hexdigest()))
 
 
 def invoke(agentcore, config, session, system_prompt, prompt, model_id):

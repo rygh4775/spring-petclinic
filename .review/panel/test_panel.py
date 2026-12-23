@@ -258,7 +258,8 @@ class HarnessSeatTest(unittest.TestCase):
         with open(os.path.join(self.repo, ".gitattributes"), "w", encoding="utf-8") as f:
             f.write("src export-ignore\n")  # must not hide the file from the seat
         git = ["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@example.com"]
-        for command in (["init", "-q"], ["add", "."], ["commit", "-q", "-m", "c"]):
+        submodule = ["update-index", "--add", "--cacheinfo", "160000," + "1" * 40 + ",a blob b"]  # no file, and a misleading name
+        for command in (["init", "-q"], ["add", "."], submodule, ["commit", "-q", "-m", "c"]):
             subprocess.run(git + command, check=True, capture_output=True)
         self.sha = common.git(self.repo, "rev-parse", "HEAD").strip()
         self.archive = harness.snapshot(self.repo, self.sha)
@@ -274,7 +275,7 @@ class HarnessSeatTest(unittest.TestCase):
         with mock.patch.object(harness, "CHUNK", 64):  # several upload commands even for a small snapshot
             client, (result, usage) = self.review((json.dumps({"findings": [self.FINDING]}), "end_turn"))
         with open(os.path.join(self.session, "repo", "link"), encoding="utf-8") as f:
-            self.assertEqual((f.read(), len(os.listdir(os.path.join(self.session, "repo")))), (CONTENT, 5))  # a commit only the runner has
+            self.assertEqual((f.read(), len(os.listdir(os.path.join(self.session, "repo")))), (CONTENT, 7))  # a commit only the runner has
         self.assertTrue(os.path.islink(os.path.join(self.session, "repo", "link")) and os.access(os.path.join(self.session, "repo", FILE), os.X_OK))
         self.assertEqual(result.findings[0].file, FILE)
         self.assertEqual(usage, {"inputTokens": 10, "outputTokens": 5, "tool_calls": 1})
@@ -303,7 +304,7 @@ class HarnessSeatTest(unittest.TestCase):
 
     def test_model_is_not_called_when_the_session_cannot_be_prepared(self):
         # A failure in any preparation step, a corrupted upload, and a commit id that is not one.
-        for fail_on in ("mkdir -p", "printf %s", "unzip -q"):
+        for fail_on in ("mkdir -p", "printf %s", "unpack-objects"):
             with self.assertRaises(SystemExit):
                 self.review(fail_on=fail_on)  # no reply is scripted: a model call would fail the test
         client = FakeAgentCore([], self.session)
