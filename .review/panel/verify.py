@@ -168,7 +168,7 @@ def main():
 
     config = common.load_config()
     reader = common.RepoReader(args.repo)
-    agentcore = None if args.skip_judge else harness.client(config, args.profile)
+    agentcore = None  # created on the first judgment, so a client that cannot be created leaves the findings for a human
 
     raw, seats = [], []
     for path in sorted(glob.glob(os.path.join(args.findings, "**", "*.sarif"), recursive=True)):
@@ -196,6 +196,7 @@ def main():
             path = result["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
             diff = common.git(args.repo, "diff", "--no-renames", args.base, args.head, "--", path)
             try:
+                agentcore = agentcore or harness.client(config, args.profile)
                 verdict = judge(agentcore, result, reader, diff, config)
                 verification = {"status": route(verdict, config["judge"]), **verdict}
             except Exception as e:  # a judge failure must not drop the finding
