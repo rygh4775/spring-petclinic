@@ -4,11 +4,13 @@ python .review/review_agents/test_review_agents.py"""
 
 import json
 import hashlib
+import io
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 from unittest import mock
 
 sys.dont_write_bytecode = True
@@ -396,23 +398,32 @@ class SecurityAgentTest(unittest.TestCase):
             "codeLocations": [{"filePath": path, "lineStart": start, "lineEnd": end, "label": "sink"}],
         }
 
-    def test_changed_lines_are_the_added_lines_of_the_new_file(self):
-        diff = "--- a/src/A.java\n+++ b/src/A.java\n@@ -2,3 +2,4 @@ class A {\n \tint page(int p) {\n-\t\treturn p;\n+\t\tint q = p;\n+\t\treturn q - 1;\n \t}\n"
-        self.assertEqual(security_agent.changed_lines(diff), {FILE: {3, 4}})
-
     def test_finding_is_quoted_from_the_checkout_and_passes_the_anchor_check(self):
-        converted = security_agent.to_finding(self.finding(), self.reader, {FILE: {3}}, ["HIGH"])
-        self.assertEqual((converted["file"], converted["quoted_code"].strip()), (FILE, "return p - 1;"))
+        converted = security_agent.to_finding({**self.finding(), "attackScript": "curl -X POST"}, self.reader, ["HIGH"])
+        self.assertEqual((converted["file"], converted["quoted_code"].strip(), converted["anchored"]), (FILE, "return p - 1;", True))
         self.assertEqual((converted["severity"], converted["origin"], converted["title"]), ("important", "introduced", "size < 1 is not rejected"))
+        self.assertNotIn("curl", converted["explanation"])
         self.assertEqual(verify.anchor(self.reader, common.sarif_result(converted, "security-agent", security_agent.MODEL))[0], True)
 
-    def test_finding_outside_the_change_is_pre_existing_and_lower_levels_are_minor(self):
-        converted = security_agent.to_finding(self.finding(level="MEDIUM"), self.reader, {FILE: {1}}, ["HIGH"])
-        self.assertEqual((converted["severity"], converted["origin"]), ("minor", "pre_existing"))
+    def test_lower_risk_levels_are_minor_and_still_attributed_to_the_change(self):
+        converted = security_agent.to_finding(self.finding(level="MEDIUM"), self.reader, ["HIGH"])
+        self.assertEqual((converted["severity"], converted["origin"]), ("minor", "introduced"))
 
     def test_finding_on_an_unknown_file_is_left_for_the_anchor_check_to_discard(self):
-        converted = security_agent.to_finding(self.finding(path="/tmp/x/Other.java"), self.reader, {}, ["HIGH"])
+        converted = security_agent.to_finding(self.finding(path="/tmp/x/Other.java"), self.reader, ["HIGH"])
+        self.assertEqual(converted["anchored"], False)
         self.assertEqual(verify.anchor(self.reader, common.sarif_result(converted, "security-agent", security_agent.MODEL))[0], False)
+
+    def test_source_zip_holds_the_whole_tree_including_export_ignore_paths(self):
+        with open(os.path.join(self.tmp.name, ".gitattributes"), "w", encoding="utf-8") as f:
+            f.write("src/A.java export-ignore\n")
+        run = lambda *args: subprocess.run(["git", "-C", self.tmp.name, *args], check=True, capture_output=True)
+        run("init", "-q")
+        run("add", ".")
+        run("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "c")
+        with zipfile.ZipFile(io.BytesIO(security_agent.source_zip(self.tmp.name, "HEAD"))) as archive:
+            self.assertEqual(sorted(archive.namelist()), [".gitattributes", FILE])
+            self.assertEqual(archive.read(FILE).decode(), CONTENT)
 
     def test_job_is_polled_to_completion_and_every_page_of_findings_is_read(self):
         client = FakeSecurityAgent(["IN_PROGRESS", "COMPLETED"], [self.finding(1), self.finding(2), self.finding(3)])
@@ -422,9 +433,18 @@ class SecurityAgentTest(unittest.TestCase):
     def test_failed_job_and_overdue_job_stop_the_review_agent(self):
         with self.assertRaises(SystemExit):
             security_agent.wait_for(FakeSecurityAgent(["FAILED"]), SA_SETTINGS, "cj-1", sleep=lambda s: None)
-        client, ticks = FakeSecurityAgent(["IN_PROGRESS"]), iter(range(0, 10**6, 1000))
+        ticks = iter(range(0, 10**6, 1000))
         with self.assertRaises(SystemExit):
-            security_agent.wait_for(client, SA_SETTINGS, "cj-1", sleep=lambda s: None, clock=lambda: next(ticks))
+            security_agent.wait_for(FakeSecurityAgent(["IN_PROGRESS"]), SA_SETTINGS, "cj-1", sleep=lambda s: None, clock=lambda: next(ticks))
+
+    def test_job_that_does_not_complete_is_stopped_in_the_service(self):
+        client = FakeSecurityAgent(["FAILED"])
+        client.create_code_review = lambda **kw: {"codeReviewId": "cr-1"}
+        client.start_code_review_job = lambda **kw: {"codeReviewJobId": "cj-1"}
+        session = mock.Mock(client=lambda name, **kw: client if name == "securityagent" else mock.Mock())
+        with mock.patch("boto3.Session", return_value=session), mock.patch.object(security_agent, "source_zip", return_value=b""):
+            with mock.patch.object(common, "git", return_value=""), self.assertRaises(SystemExit):
+                security_agent.run("security-agent", SA_SETTINGS, {"region": "us-east-1"}, self.tmp.name, "b", "h", "out.sarif", "1-1")
         self.assertEqual(client.stopped, ["cj-1"])
 
     def test_installed_sdk_has_the_code_review_operations(self):
