@@ -23,6 +23,19 @@
     "operations": {
       "prompt": "prompts/operations.md",
       "models": ["us.anthropic.claude-sonnet-5-5", "us.openai.gpt-6.2-sol"]
+    },
+    "security-agent": {
+      "_comment": "Differential code review by AWS Security Agent. The runner uploads the source ZIP and the patch under the prefix of the bucket connected to the Agent Space. The service needs at least 20 task hours as its budget and takes several minutes per change; the time limit stays below the 30 minute build limit of the runner.",
+      "service": "aws-security-agent",
+      "agent_space_id": "as-4fefb1b8-9322-4ade-98fe-0f7e2c1d58be",
+      "service_role": "arn:aws:iam::427978331970:role/service-role/security-testing-20261211175154",
+      "bucket": "petclinic-gated-review-findings-427978331970",
+      "prefix": "security-agent",
+      "max_task_hours": 20,
+      "timeout_seconds": 1200,
+      "poll_seconds": 20,
+      "important_risk_levels": ["CRITICAL", "HIGH"],
+      "skip_confidence": ["FALSE_POSITIVE", "UNCONFIRMED"]
     }
   },
   "judge": {

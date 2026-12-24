@@ -115,6 +115,12 @@ def review_agents_section(report, results, repo):
             f"> **리뷰 미완료:** 다음 리뷰 에이전트가 결과를 내지 못했습니다: {', '.join(report['missing_review_agents'])}. "
             "해당 영역은 리뷰되지 않았습니다.",
         ]
+    if report.get("unavailable_review_agents"):
+        parts += [
+            "",
+            f"> **참고:** 선택 리뷰 에이전트가 결과를 내지 못했습니다: {', '.join(report['unavailable_review_agents'])}. "
+            "게이트 판정에는 영향을 주지 않습니다.",
+        ]
     for title, group in (("Important", important), ("Minor", minor), ("사람의 판단 필요", human)):
         if group:
             parts += ["", f"### {title}"]
