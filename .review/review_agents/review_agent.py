@@ -12,6 +12,7 @@ Usage: review_agent.py --review-agent <name> --repo <checkout> --base <sha> --he
 
 import argparse
 import json
+import os
 import sys
 from typing import List, Literal
 
@@ -92,6 +93,13 @@ def main():
     head = common.git(args.repo, "rev-parse", f"{args.head}^{{commit}}").strip()  # one commit for the diff, the author and the snapshot
     avoid = common.author_family(args.repo, args.base, head)
     print(f"review_agent={args.review_agent} author_family={avoid}", flush=True)
+    if review_agent.get("service") == "aws-security-agent":  # a managed review service, not a harness session
+        import security_agent
+
+        run_id = f"{os.environ.get('GITHUB_RUN_ID', 'local')}-{os.environ.get('GITHUB_RUN_ATTEMPT', '1')}"
+        return security_agent.run(
+            args.review_agent, review_agent, config, args.repo, args.base, head, args.output, run_id, args.profile
+        )
 
     system_prompt = (
         (common.REVIEW_AGENTS_DIR / "prompts" / "_shared.md").read_text(encoding="utf-8")

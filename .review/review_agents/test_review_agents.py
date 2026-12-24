@@ -18,6 +18,7 @@ import comment  # noqa: E402
 import common  # noqa: E402
 import harness  # noqa: E402
 import review_agent  # noqa: E402
+import security_agent  # noqa: E402
 import verify  # noqa: E402
 
 FILE = "src/A.java"
@@ -167,6 +168,9 @@ class ReviewAgentsTest(unittest.TestCase):
         body = comment.build_body(None, report, [r], "o/r")
         self.assertIn("important 1건, minor 0건", body)
         self.assertIn(f"https://github.com/o/r/blob/{'a' * 40}/{FILE}#L3", body)
+        self.assertNotIn("선택 리뷰 에이전트", body)
+        report["unavailable_review_agents"] = ["security-agent"]
+        self.assertIn("선택 리뷰 에이전트가 결과를 내지 못했습니다: security-agent", comment.build_body(None, report, [r], "o/r"))
 
     def gate(self, allow, enforce=True):
         decision = {
@@ -347,6 +351,88 @@ class HarnessReviewAgentTest(unittest.TestCase):
         for text in ('Here it is: {"findings": []}', "", "[1]", '{"findings": []} trailing'):
             with self.assertRaises(ValueError):
                 harness.json_object(text)
+
+
+SA_SETTINGS = common.load_config()["review_agents"]["security-agent"]
+
+
+class FakeSecurityAgent:
+    """Stands in for the securityagent client: one job that ends in the given statuses, then its findings."""
+
+    def __init__(self, statuses, findings=()):
+        self.statuses, self.findings, self.stopped = list(statuses), list(findings), []
+
+    def batch_get_code_review_jobs(self, agentSpaceId, codeReviewJobIds):
+        status = self.statuses.pop(0) if len(self.statuses) > 1 else self.statuses[0]
+        return {"codeReviewJobs": [{"codeReviewJobId": codeReviewJobIds[0], "status": status}]}
+
+    def stop_code_review_job(self, agentSpaceId, codeReviewJobId):
+        self.stopped.append(codeReviewJobId)
+
+    def list_findings(self, agentSpaceId, codeReviewJobId, nextToken=None):
+        ids = [{"findingId": f["findingId"]} for f in self.findings]
+        return {"findingsSummaries": ids[1:]} if nextToken else {"findingsSummaries": ids[:1], "nextToken": "more"}
+
+    def batch_get_findings(self, agentSpaceId, findingIds):
+        return {"findings": [f for f in self.findings if f["findingId"] in findingIds], "notFound": []}
+
+
+class SecurityAgentTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        os.makedirs(os.path.join(self.tmp.name, "src"))
+        with open(os.path.join(self.tmp.name, FILE), "w", encoding="utf-8") as f:
+            f.write(CONTENT)
+        self.reader = common.RepoReader(self.tmp.name)
+
+    def finding(self, start=3, end=3, level="HIGH", path="/tmp/opt/source_code/code_sc-1/" + FILE):
+        return {
+            "findingId": f"f-{start}",
+            "name": "size &lt; 1 is not rejected",
+            "description": "d",
+            "riskLevel": level,
+            "riskType": "T",
+            "codeLocations": [{"filePath": path, "lineStart": start, "lineEnd": end, "label": "sink"}],
+        }
+
+    def test_changed_lines_are_the_added_lines_of_the_new_file(self):
+        diff = "--- a/src/A.java\n+++ b/src/A.java\n@@ -2,3 +2,4 @@ class A {\n \tint page(int p) {\n-\t\treturn p;\n+\t\tint q = p;\n+\t\treturn q - 1;\n \t}\n"
+        self.assertEqual(security_agent.changed_lines(diff), {FILE: {3, 4}})
+
+    def test_finding_is_quoted_from_the_checkout_and_passes_the_anchor_check(self):
+        converted = security_agent.to_finding(self.finding(), self.reader, {FILE: {3}}, ["HIGH"])
+        self.assertEqual((converted["file"], converted["quoted_code"].strip()), (FILE, "return p - 1;"))
+        self.assertEqual((converted["severity"], converted["origin"], converted["title"]), ("important", "introduced", "size < 1 is not rejected"))
+        self.assertEqual(verify.anchor(self.reader, common.sarif_result(converted, "security-agent", security_agent.MODEL))[0], True)
+
+    def test_finding_outside_the_change_is_pre_existing_and_lower_levels_are_minor(self):
+        converted = security_agent.to_finding(self.finding(level="MEDIUM"), self.reader, {FILE: {1}}, ["HIGH"])
+        self.assertEqual((converted["severity"], converted["origin"]), ("minor", "pre_existing"))
+
+    def test_finding_on_an_unknown_file_is_left_for_the_anchor_check_to_discard(self):
+        converted = security_agent.to_finding(self.finding(path="/tmp/x/Other.java"), self.reader, {}, ["HIGH"])
+        self.assertEqual(verify.anchor(self.reader, common.sarif_result(converted, "security-agent", security_agent.MODEL))[0], False)
+
+    def test_job_is_polled_to_completion_and_every_page_of_findings_is_read(self):
+        client = FakeSecurityAgent(["IN_PROGRESS", "COMPLETED"], [self.finding(1), self.finding(2), self.finding(3)])
+        security_agent.wait_for(client, SA_SETTINGS, "cj-1", sleep=lambda s: None)
+        self.assertEqual(len(security_agent.fetch_findings(client, "as-1", "cj-1")), 3)
+
+    def test_failed_job_and_overdue_job_stop_the_review_agent(self):
+        with self.assertRaises(SystemExit):
+            security_agent.wait_for(FakeSecurityAgent(["FAILED"]), SA_SETTINGS, "cj-1", sleep=lambda s: None)
+        client, ticks = FakeSecurityAgent(["IN_PROGRESS"]), iter(range(0, 10**6, 1000))
+        with self.assertRaises(SystemExit):
+            security_agent.wait_for(client, SA_SETTINGS, "cj-1", sleep=lambda s: None, clock=lambda: next(ticks))
+        self.assertEqual(client.stopped, ["cj-1"])
+
+    def test_installed_sdk_has_the_code_review_operations(self):
+        import boto3
+
+        operations = boto3.client("securityagent", region_name="us-east-1").meta.service_model.operation_names
+        for name in ("CreateCodeReview", "StartCodeReviewJob", "StopCodeReviewJob", "BatchGetCodeReviewJobs", "ListFindings", "BatchGetFindings"):
+            self.assertIn(name, operations)
 
 
 if __name__ == "__main__":

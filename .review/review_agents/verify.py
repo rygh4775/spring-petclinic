@@ -162,6 +162,9 @@ def main():
     parser.add_argument("--output", required=True, help="Directory for verified.sarif and report.json")
     parser.add_argument("--tier", default="")
     parser.add_argument("--expected-review-agents", default="", help="Comma-separated review agents that should have reported")
+    parser.add_argument(
+        "--optional-review-agents", default="", help="Comma-separated review agents whose absence is reported but not counted as missing"
+    )
     parser.add_argument("--skip-judge", action="store_true", help="Run only the deterministic stage")
     parser.add_argument("--profile", help="AWS profile, for running outside the pipeline")
     args = parser.parse_args()
@@ -189,6 +192,7 @@ def main():
             discarded.append(result)
     reported_review_agents = {s.get("review_agent") for s in review_agents}
     missing_review_agents = [s for s in args.expected_review_agents.split(",") if s and s not in reported_review_agents]
+    unavailable = [s for s in args.optional_review_agents.split(",") if s and s not in reported_review_agents]
 
     judged, rejected = [], []
     for result in anchored:
@@ -222,6 +226,7 @@ def main():
         "change_size": stat,
         "review_agents": review_agents,
         "missing_review_agents": missing_review_agents,
+        "unavailable_review_agents": unavailable,
         "counts": {
             "reported": len(raw),
             "discarded_unanchored": len(discarded),
