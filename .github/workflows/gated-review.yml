@@ -265,14 +265,15 @@ jobs:
             --detail "수정 단계가 오류로 끝났습니다. 워크플로 실행 로그를 확인하고 사람이 처리해야 합니다."
 
   # One build per review agent. Each one is a fresh Amazon Bedrock AgentCore Harness session with its own checkout,
-  # and it only runs once the deterministic gates have passed.
+  # and it only runs once the deterministic gates have passed. security-agent is the code review of AWS Security Agent:
+  # it is optional, so when it fails the others are still verified and the pull request comment says it is missing.
   review-agents:
     needs: [ risk-tier, deterministic-gates ]
     if: needs.risk-tier.outputs.tier != 'T1'
     strategy:
       fail-fast: false
       matrix:
-        review_agent: [ correctness, security, operations ]
+        review_agent: [ correctness, security, operations, security-agent ]
     runs-on:
       - codebuild-petclinic-gha-runner-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
@@ -338,7 +339,7 @@ jobs:
         run: |
           "$REVIEW_PYTHON" "$REVIEW_DIR/review_agents/verify.py" --repo "$PWD" --base "$BASE_SHA" --head "$HEAD_SHA" \
             --findings "$RUNNER_TEMP/review-agents" --output "$RUNNER_TEMP/verified" --tier "$TIER" \
-            --expected-review-agents correctness,security,operations
+            --expected-review-agents correctness,security,operations --optional-review-agents security-agent
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
