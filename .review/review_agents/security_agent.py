@@ -8,6 +8,7 @@ code is read from the checkout; the verification stage then treats these finding
 
 import html
 import io
+import re
 import signal
 import subprocess
 import sys
@@ -15,16 +16,21 @@ import time
 import zipfile
 
 import common
+import harness
+import verify
 
 MODEL = "aws-security-agent"  # recorded as the finding's model; the service does not name the model it runs
 QUOTE_LINES = 5
+SOURCE_ROOT = re.compile(r"^/tmp/opt/source_code/[^/]+/(.+)$")  # where the service unpacks the ZIP, as observed in its findings
 
 
 def source_zip(repo, head):
     """ZIP of every regular file of the commit's tree. Not `git archive`: that leaves out export-ignore paths, which the patch still names."""
-    listing = subprocess.run(["git", "-C", str(repo), "ls-tree", "-r", "-z", head], check=True, capture_output=True).stdout
+    listing = subprocess.run(["git", "-C", str(repo), "ls-tree", "-r", "-l", "-z", head], check=True, capture_output=True).stdout
     entries = [entry.split("\t", 1) for entry in listing.decode("utf-8", "surrogateescape").split("\0") if entry]
     blobs = [(meta.split()[2], path) for meta, path in entries if meta.split()[0] in ("100644", "100755")]
+    if sum(int(meta.split()[3]) for meta, _ in entries if meta.split()[1] == "blob") > harness.MAX_SNAPSHOT_BYTES:  # before any file is read
+        raise SystemExit(f"the files of the commit are larger than {harness.MAX_SNAPSHOT_BYTES} bytes")
     batch = subprocess.run(
         ["git", "-C", str(repo), "cat-file", "--batch"], input="".join(f"{sha}\n" for sha, _ in blobs).encode(), check=True, capture_output=True
     ).stdout
@@ -38,51 +44,45 @@ def source_zip(repo, head):
     return buffer.getvalue()
 
 
-def repo_path(reader, file_path):
-    """The service reports paths inside its own copy of the source: return the longest suffix that is a file here."""
-    parts = [p for p in file_path.split("/") if p]
-    for i in range(len(parts)):
-        candidate = "/".join(parts[i:])
-        try:
-            if reader.resolve(candidate).is_file():
-                return candidate
-        except ValueError:
-            continue
-    return None
+def commit_lines(repo, head, path):
+    """Lines of a file as it is in the reviewed commit, or None when the commit has no such file."""
+    done = subprocess.run(["git", "-C", str(repo), "show", f"{head}:{path}"], capture_output=True)
+    return done.stdout.decode("utf-8", "replace").splitlines() if done.returncode == 0 else None
 
 
-def to_finding(finding, reader, important_levels):
-    """Convert one Security Agent finding to the review agents' finding dict; `anchored` says whether its file was found here.
+def to_finding(finding, repo, head, changed_files, important_levels):
+    """Convert one Security Agent finding to the review agents' finding dict.
 
-    Every finding of a differential review is reported as introduced by the change: the service raises it because of
-    the change, also when it points at older code the change exposes, and a deletion leaves no added line to match."""
+    Only a path under the service's source root that names a file of the reviewed commit is used, and the quote is read
+    from that commit. A finding in a file the change touches is reported as introduced, also when the change only
+    deleted lines there; one in an untouched file as pre-existing."""
     places = []
     for location in finding.get("codeLocations") or []:
-        path = repo_path(reader, location["filePath"])
-        if path:
-            places.append((path, location["lineStart"], max(location["lineEnd"], location["lineStart"]), location.get("label", "")))
+        match = SOURCE_ROOT.match(location["filePath"])
+        lines = commit_lines(repo, head, match.group(1)) if match else None
+        if lines is not None:
+            start, end = location["lineStart"], max(location["lineEnd"], location["lineStart"])
+            places.append((match.group(1), start, end, location.get("label", ""), lines))
     text = lambda key: html.unescape(finding.get(key) or "").strip()
     explanation = text("description")  # attackScript is left out: reproduction detail stays in the service, not in a PR comment
     if not places:  # nothing to anchor: the verification stage discards it and counts it
         raw = (finding.get("codeLocations") or [{}])[0]
         path, start, end, quote = raw.get("filePath", ""), raw.get("lineStart", 1), raw.get("lineEnd", 1), ""
     else:
-        path, start, end, _ = places[0]
-        lines = [line for line in reader.lines(path)[start - 1 : end] if line.strip()]
-        quote = "\n".join(lines[:QUOTE_LINES])
+        path, start, end, _, lines = places[0]
+        quote = "\n".join([line for line in lines[start - 1 : end] if line.strip()][:QUOTE_LINES])
         if places[1:]:
-            explanation += "\n\nAlso involved: " + "; ".join(f"{p}:{s}-{e} ({label})" for p, s, e, label in places[1:])
+            explanation += "\n\nAlso involved: " + "; ".join(f"{p}:{s}-{e} ({label})" for p, s, e, label, _ in places[1:])
     return {
         "file": path,
         "start_line": start,
         "end_line": end,
         "quoted_code": quote,
         "severity": "important" if finding.get("riskLevel") in important_levels else "minor",
-        "origin": "introduced",
+        "origin": "introduced" if any(p[0] in changed_files for p in places) else "pre_existing",
         "title": text("name"),
         "explanation": f"[{finding.get('riskLevel')} / {finding.get('riskType')}] {explanation}",
         "suggestion": text("remediationCode"),
-        "anchored": bool(places),
     }
 
 
@@ -120,9 +120,12 @@ def fetch_findings(client, space, job_id):
 def run(name, settings, config, repo, base, head, output, run_id, profile=None):
     import boto3
 
+    from botocore.config import Config
+
     session = boto3.Session(profile_name=profile) if profile else boto3.Session()
-    s3 = session.client("s3", region_name=config["region"])
-    client = session.client("securityagent", region_name=config["region"])
+    limits = Config(connect_timeout=10, read_timeout=60, retries={"max_attempts": 3})  # no call may outlast the build
+    s3 = session.client("s3", region_name=config["region"], config=limits)
+    client = session.client("securityagent", region_name=config["region"], config=limits)
     bucket, space = settings["bucket"], settings["agent_space_id"]
     prefix = f"{settings['prefix']}/{head}/{run_id}"
     archive = source_zip(repo, head)
@@ -155,18 +158,19 @@ def run(name, settings, config, repo, base, head, output, run_id, profile=None):
             print(f"code review job {job['codeReviewJobId']} could not be stopped: {type(e).__name__}", flush=True)
         raise
 
-    reader = common.RepoReader(repo)
     reported = [
         f
         for f in fetch_findings(client, space, job["codeReviewJobId"])
         if f.get("status") == "ACTIVE" and f.get("confidence") not in settings["skip_confidence"]
     ]
-    findings = [to_finding(f, reader, settings["important_risk_levels"]) for f in reported]
+    changed_files = set(filter(None, common.git(repo, "diff", "--name-only", "--no-renames", "-z", base, head).split("\0")))
+    findings = [to_finding(f, repo, head, changed_files, settings["important_risk_levels"]) for f in reported]
     findings.sort(key=lambda f: f["severity"] != "important")
-    # The limit applies to findings that can be anchored; the others are kept so the verification stage counts them as discarded.
-    anchored = [f for f in findings if f.pop("anchored")]
-    limit = config["max_findings_per_review_agent"]
-    findings = anchored[:limit] + [f for f in findings if f not in anchored]
+    # The limit applies to findings that pass the anchor check; the others are kept so the verification stage counts them as discarded.
+    reader, limit = common.RepoReader(repo), config["max_findings_per_review_agent"]
+    passes = [verify.anchor(reader, common.sarif_result(f, name, MODEL))[0] for f in findings]
+    anchored = [f for f, ok in zip(findings, passes) if ok]
+    findings = anchored[:limit] + [f for f, ok in zip(findings, passes) if not ok]
     properties = {
         "review_agent": name,
         "model": MODEL,

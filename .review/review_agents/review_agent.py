@@ -14,6 +14,7 @@ import argparse
 import json
 import os
 import sys
+import uuid
 from typing import List, Literal
 
 from pydantic import BaseModel, Field
@@ -96,7 +97,8 @@ def main():
     if review_agent.get("service") == "aws-security-agent":  # a managed review service, not a harness session
         import security_agent
 
-        run_id = f"{os.environ.get('GITHUB_RUN_ID', 'local')}-{os.environ.get('GITHUB_RUN_ATTEMPT', '1')}"
+        # Unique per run, so two reviews of one commit never share their uploaded inputs.
+        run_id = f"{os.environ.get('GITHUB_RUN_ID') or 'local-' + uuid.uuid4().hex[:8]}-{os.environ.get('GITHUB_RUN_ATTEMPT', '1')}"
         return security_agent.run(
             args.review_agent, review_agent, config, args.repo, args.base, head, args.output, run_id, args.profile
         )

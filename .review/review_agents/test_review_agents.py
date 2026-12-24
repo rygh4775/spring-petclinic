@@ -50,6 +50,15 @@ class ReviewAgentsTest(unittest.TestCase):
         with open(os.path.join(self.tmp.name, "..", "outside.txt"), "w", encoding="utf-8") as f:
             f.write("secret\n")
         self.reader = common.RepoReader(self.tmp.name)
+        self.git("init", "-q")
+        self.git("add", ".")
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "c")
+
+    def git(self, *args):
+        return subprocess.run(["git", "-C", self.tmp.name, *args], check=True, capture_output=True)
+
+    def convert(self, finding, changed=(FILE,)):
+        return security_agent.to_finding(finding, self.tmp.name, "HEAD", set(changed), ["HIGH"])
 
     def tearDown(self):
         os.remove(os.path.join(self.tmp.name, "..", "outside.txt"))
@@ -387,6 +396,15 @@ class SecurityAgentTest(unittest.TestCase):
         with open(os.path.join(self.tmp.name, FILE), "w", encoding="utf-8") as f:
             f.write(CONTENT)
         self.reader = common.RepoReader(self.tmp.name)
+        self.git("init", "-q")
+        self.git("add", ".")
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "c")
+
+    def git(self, *args):
+        return subprocess.run(["git", "-C", self.tmp.name, *args], check=True, capture_output=True)
+
+    def convert(self, finding, changed=(FILE,)):
+        return security_agent.to_finding(finding, self.tmp.name, "HEAD", set(changed), ["HIGH"])
 
     def finding(self, start=3, end=3, level="HIGH", path="/tmp/opt/source_code/code_sc-1/" + FILE):
         return {
@@ -398,32 +416,33 @@ class SecurityAgentTest(unittest.TestCase):
             "codeLocations": [{"filePath": path, "lineStart": start, "lineEnd": end, "label": "sink"}],
         }
 
-    def test_finding_is_quoted_from_the_checkout_and_passes_the_anchor_check(self):
-        converted = security_agent.to_finding({**self.finding(), "attackScript": "curl -X POST"}, self.reader, ["HIGH"])
-        self.assertEqual((converted["file"], converted["quoted_code"].strip(), converted["anchored"]), (FILE, "return p - 1;", True))
+    def test_finding_is_quoted_from_the_reviewed_commit_and_passes_the_anchor_check(self):
+        converted = self.convert({**self.finding(), "attackScript": "curl -X POST"})
+        self.assertEqual((converted["file"], converted["quoted_code"].strip()), (FILE, "return p - 1;"))
         self.assertEqual((converted["severity"], converted["origin"], converted["title"]), ("important", "introduced", "size < 1 is not rejected"))
         self.assertNotIn("curl", converted["explanation"])
         self.assertEqual(verify.anchor(self.reader, common.sarif_result(converted, "security-agent", security_agent.MODEL))[0], True)
 
-    def test_lower_risk_levels_are_minor_and_still_attributed_to_the_change(self):
-        converted = security_agent.to_finding(self.finding(level="MEDIUM"), self.reader, ["HIGH"])
-        self.assertEqual((converted["severity"], converted["origin"]), ("minor", "introduced"))
+    def test_finding_in_a_file_the_change_does_not_touch_is_pre_existing_and_lower_levels_are_minor(self):
+        converted = self.convert(self.finding(level="MEDIUM"), changed=["src/B.java"])
+        self.assertEqual((converted["severity"], converted["origin"]), ("minor", "pre_existing"))
 
-    def test_finding_on_an_unknown_file_is_left_for_the_anchor_check_to_discard(self):
-        converted = security_agent.to_finding(self.finding(path="/tmp/x/Other.java"), self.reader, ["HIGH"])
-        self.assertEqual(converted["anchored"], False)
-        self.assertEqual(verify.anchor(self.reader, common.sarif_result(converted, "security-agent", security_agent.MODEL))[0], False)
+    def test_path_is_not_guessed_from_a_file_name_that_also_exists_elsewhere(self):
+        for path in ("/tmp/opt/source_code/code_sc-1/docs/" + FILE, "/elsewhere/" + FILE, "/tmp/opt/source_code/code_sc-1/../" + FILE):
+            converted = self.convert(self.finding(path=path))
+            self.assertEqual((converted["quoted_code"], converted["origin"]), ("", "pre_existing"))
+            self.assertEqual(verify.anchor(self.reader, common.sarif_result(converted, "security-agent", security_agent.MODEL))[0], False)
 
     def test_source_zip_holds_the_whole_tree_including_export_ignore_paths(self):
         with open(os.path.join(self.tmp.name, ".gitattributes"), "w", encoding="utf-8") as f:
             f.write("src/A.java export-ignore\n")
-        run = lambda *args: subprocess.run(["git", "-C", self.tmp.name, *args], check=True, capture_output=True)
-        run("init", "-q")
-        run("add", ".")
-        run("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "c")
+        self.git("add", ".")
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "c2")
         with zipfile.ZipFile(io.BytesIO(security_agent.source_zip(self.tmp.name, "HEAD"))) as archive:
             self.assertEqual(sorted(archive.namelist()), [".gitattributes", FILE])
             self.assertEqual(archive.read(FILE).decode(), CONTENT)
+        with mock.patch.object(harness, "MAX_SNAPSHOT_BYTES", 10), self.assertRaises(SystemExit):
+            security_agent.source_zip(self.tmp.name, "HEAD")
 
     def test_job_is_polled_to_completion_and_every_page_of_findings_is_read(self):
         client = FakeSecurityAgent(["IN_PROGRESS", "COMPLETED"], [self.finding(1), self.finding(2), self.finding(3)])
