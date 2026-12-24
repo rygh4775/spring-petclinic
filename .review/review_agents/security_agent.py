@@ -62,7 +62,8 @@ def to_finding(finding, repo, head, changed_files, important_levels):
         lines = commit_lines(repo, head, match.group(1)) if match else None
         if lines is not None:
             start, end = location["lineStart"], max(location["lineEnd"], location["lineStart"])
-            places.append((match.group(1), start, end, location.get("label", ""), lines))
+            if 1 <= start <= len(lines):  # a location that cannot be quoted must not hide one that can
+                places.append((match.group(1), start, end, location.get("label", ""), lines))
     text = lambda key: html.unescape(finding.get(key) or "").strip()
     explanation = text("description")  # attackScript is left out: reproduction detail stays in the service, not in a PR comment
     if not places:  # nothing to anchor: the verification stage discards it and counts it
@@ -86,17 +87,17 @@ def to_finding(finding, repo, head, changed_files, important_levels):
     }
 
 
-def wait_for(client, settings, job_id, sleep=time.sleep, clock=time.monotonic):
-    """Poll the job until it completes. Raises when it ends otherwise or runs past the time limit; the caller stops it."""
-    space, deadline = settings["agent_space_id"], clock() + settings["timeout_seconds"]
+def wait_for(client, settings, job_id, deadline, sleep=time.sleep, clock=time.monotonic):
+    """Poll the job until it completes. Raises when it ends otherwise or the deadline passes; the caller stops it."""
+    space = settings["agent_space_id"]
     while True:
         job = client.batch_get_code_review_jobs(agentSpaceId=space, codeReviewJobIds=[job_id])["codeReviewJobs"][0]
+        if clock() > deadline:
+            raise SystemExit(f"Security Agent code review did not finish in {settings['timeout_seconds']} s")
         if job["status"] == "COMPLETED":
             return job
         if job["status"] != "IN_PROGRESS":
             raise SystemExit(f"Security Agent code review ended as {job['status']}: {job.get('errorInformation')}")
-        if clock() > deadline:
-            raise SystemExit(f"Security Agent code review did not finish in {settings['timeout_seconds']} s")
         sleep(settings["poll_seconds"])
 
 
@@ -128,10 +129,18 @@ def run(name, settings, config, repo, base, head, output, run_id, profile=None):
     client = session.client("securityagent", region_name=config["region"], config=limits)
     bucket, space = settings["bucket"], settings["agent_space_id"]
     prefix = f"{settings['prefix']}/{head}/{run_id}"
+    deadline = time.monotonic() + settings["timeout_seconds"]  # for the whole run: uploads and retries count
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # a cancelled build must reach the cleanup below
     archive = source_zip(repo, head)
-    diff = common.git(repo, "diff", "--no-renames", base, head)
+    # The patch as bytes, with every file as text: attributes of the pull request must not turn a change into "Binary files differ".
+    diff = subprocess.run(
+        ["git", "-C", str(repo), "diff", "--no-renames", "--text", "--no-textconv", "--no-ext-diff", base, head],
+        check=True,
+        capture_output=True,
+    ).stdout
+    # The uploads are inputs of one review: a lifecycle rule of the bucket expires this prefix after a day.
     s3.put_object(Bucket=bucket, Key=f"{prefix}/source.zip", Body=archive)
-    s3.put_object(Bucket=bucket, Key=f"{prefix}/change.patch", Body=diff.encode("utf-8"))  # the service only accepts a .patch name
+    s3.put_object(Bucket=bucket, Key=f"{prefix}/change.patch", Body=diff)  # the service only accepts a .patch name
 
     review = client.create_code_review(
         agentSpaceId=space,
@@ -142,25 +151,29 @@ def run(name, settings, config, repo, base, head, output, run_id, profile=None):
         validationMode="DISABLED",
         maxTaskHours=settings["max_task_hours"],
     )
-    job = client.start_code_review_job(
-        agentSpaceId=space, codeReviewId=review["codeReviewId"], diffSource={"s3Uri": f"s3://{bucket}/{prefix}/change.patch"}
-    )
-    print(f"code review {review['codeReviewId']} job {job['codeReviewJobId']} started", flush=True)
-    started = time.monotonic()
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # a cancelled build must reach the cleanup below
+    print(f"code review {review['codeReviewId']} created; starting its job", flush=True)  # enough to find the job if the start is cut off
+    job_id, started = None, time.monotonic()
     try:
-        wait_for(client, settings, job["codeReviewJobId"])
+        job_id = client.start_code_review_job(
+            agentSpaceId=space, codeReviewId=review["codeReviewId"], diffSource={"s3Uri": f"s3://{bucket}/{prefix}/change.patch"}
+        )["codeReviewJobId"]
+        print(f"job {job_id} started", flush=True)
+        wait_for(client, settings, job_id, deadline)
     except BaseException:  # failed, overdue, polling error or cancelled: do not leave the job running in the service
         try:
-            client.stop_code_review_job(agentSpaceId=space, codeReviewJobId=job["codeReviewJobId"])
-            print(f"stopped code review job {job['codeReviewJobId']}", flush=True)
+            if job_id is None:  # cut off between the request and its reply: look the job up
+                jobs = client.list_code_review_jobs_for_code_review(agentSpaceId=space, codeReviewId=review["codeReviewId"])
+                job_id = next((j["codeReviewJobId"] for j in jobs.get("codeReviewJobSummaries", [])), None)
+            if job_id:
+                client.stop_code_review_job(agentSpaceId=space, codeReviewJobId=job_id)
+                print(f"stopped code review job {job_id}", flush=True)
         except Exception as e:
-            print(f"code review job {job['codeReviewJobId']} could not be stopped: {type(e).__name__}", flush=True)
+            print(f"code review job of {review['codeReviewId']} could not be stopped: {type(e).__name__}", flush=True)
         raise
 
     reported = [
         f
-        for f in fetch_findings(client, space, job["codeReviewJobId"])
+        for f in fetch_findings(client, space, job_id)
         if f.get("status") == "ACTIVE" and f.get("confidence") not in settings["skip_confidence"]
     ]
     changed_files = set(filter(None, common.git(repo, "diff", "--name-only", "--no-renames", "-z", base, head).split("\0")))
@@ -177,7 +190,7 @@ def run(name, settings, config, repo, base, head, output, run_id, profile=None):
         "author_family": common.author_family(repo, base, head),
         "standards_version": "",
         "usage": {},
-        "code_review_job_id": job["codeReviewJobId"],
+        "code_review_job_id": job_id,
         "seconds": int(time.monotonic() - started),
         "findings_over_limit": max(0, len(anchored) - limit),
     }

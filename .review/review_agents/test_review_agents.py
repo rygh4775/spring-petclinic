@@ -446,15 +446,15 @@ class SecurityAgentTest(unittest.TestCase):
 
     def test_job_is_polled_to_completion_and_every_page_of_findings_is_read(self):
         client = FakeSecurityAgent(["IN_PROGRESS", "COMPLETED"], [self.finding(1), self.finding(2), self.finding(3)])
-        security_agent.wait_for(client, SA_SETTINGS, "cj-1", sleep=lambda s: None)
+        security_agent.wait_for(client, SA_SETTINGS, "cj-1", 10**9, sleep=lambda s: None)
         self.assertEqual(len(security_agent.fetch_findings(client, "as-1", "cj-1")), 3)
 
     def test_failed_job_and_overdue_job_stop_the_review_agent(self):
         with self.assertRaises(SystemExit):
-            security_agent.wait_for(FakeSecurityAgent(["FAILED"]), SA_SETTINGS, "cj-1", sleep=lambda s: None)
-        ticks = iter(range(0, 10**6, 1000))
-        with self.assertRaises(SystemExit):
-            security_agent.wait_for(FakeSecurityAgent(["IN_PROGRESS"]), SA_SETTINGS, "cj-1", sleep=lambda s: None, clock=lambda: next(ticks))
+            security_agent.wait_for(FakeSecurityAgent(["FAILED"]), SA_SETTINGS, "cj-1", 10**9, sleep=lambda s: None)
+        for late in ("IN_PROGRESS", "COMPLETED"):  # a job that completes after the deadline is not a result either
+            with self.assertRaises(SystemExit):
+                security_agent.wait_for(FakeSecurityAgent([late]), SA_SETTINGS, "cj-1", 5, sleep=lambda s: None, clock=lambda: 6)
 
     def test_job_that_does_not_complete_is_stopped_in_the_service(self):
         client = FakeSecurityAgent(["FAILED"])
@@ -462,15 +462,15 @@ class SecurityAgentTest(unittest.TestCase):
         client.start_code_review_job = lambda **kw: {"codeReviewJobId": "cj-1"}
         session = mock.Mock(client=lambda name, **kw: client if name == "securityagent" else mock.Mock())
         with mock.patch("boto3.Session", return_value=session), mock.patch.object(security_agent, "source_zip", return_value=b""):
-            with mock.patch.object(common, "git", return_value=""), self.assertRaises(SystemExit):
-                security_agent.run("security-agent", SA_SETTINGS, {"region": "us-east-1"}, self.tmp.name, "b", "h", "out.sarif", "1-1")
+            with self.assertRaises(SystemExit):
+                security_agent.run("security-agent", SA_SETTINGS, {"region": "us-east-1"}, self.tmp.name, "HEAD", "HEAD", "out.sarif", "1-1")
         self.assertEqual(client.stopped, ["cj-1"])
 
     def test_installed_sdk_has_the_code_review_operations(self):
         import boto3
 
         operations = boto3.client("securityagent", region_name="us-east-1").meta.service_model.operation_names
-        for name in ("CreateCodeReview", "StartCodeReviewJob", "StopCodeReviewJob", "BatchGetCodeReviewJobs", "ListFindings", "BatchGetFindings"):
+        for name in ("CreateCodeReview", "StartCodeReviewJob", "StopCodeReviewJob", "BatchGetCodeReviewJobs", "ListCodeReviewJobsForCodeReview", "ListFindings", "BatchGetFindings"):
             self.assertIn(name, operations)
 
 
