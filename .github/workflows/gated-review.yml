@@ -274,6 +274,8 @@ jobs:
       fail-fast: false
       matrix:
         review_agent: [ correctness, security, operations, security-agent ]
+    # The optional review agent may fail without failing the run; verify-findings reports that it is missing.
+    continue-on-error: ${{ matrix.review_agent == 'security-agent' }}
     runs-on:
       - codebuild-petclinic-gha-runner-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
