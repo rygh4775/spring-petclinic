@@ -569,7 +569,7 @@ class OpsAgentTest(CommittedFileTest):
         head, other = self.head(), "0" * 40
         reports = [None, {"recommendedAction": "Insufficient Data", "revisions": self.revisions(head, head)}]
         # another commit, the two commits swapped, no commit named at all, and a risk located in another commit
-        reports += [{"recommendedAction": "BLOCK", "revisions": r} for r in (self.revisions(head, other), self.revisions(other, head), {})]
+        reports += [{"recommendedAction": "BLOCK", "revisions": r} for r in (self.revisions(head, other), self.revisions(other, head), {}, {'toRevision': self.revisions(head, head)['toRevision']})]
         reports += [{"recommendedAction": "BLOCK", "revisions": self.revisions(head, head), "risks": [{**self.risk(), "codeLocation": f"/blob/{other}/x"}]}]
         for report in reports:
             with self.assertRaises(SystemExit):

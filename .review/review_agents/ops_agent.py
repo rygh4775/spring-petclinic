@@ -49,13 +49,13 @@ def commits_named(text):
 
 def is_review_of(report, base, head):
     """Whether the report is about the requested change: it must name the reviewed commit as its 'to' revision,
-    must not name another commit as its 'from' revision, and every code location must be in the reviewed commit,
+    the base commit as its 'from' revision, and every code location must be in the reviewed commit,
     because the lines of its risks are read from that commit."""
     revisions = report.get("revisions") or {}
     named = {side: commits_named((revisions.get(side) or {}).get("revision")) for side in ("fromRevision", "toRevision")}
     risks = (report.get("risks") or []) + (report.get("preExistingRisks") or [])
     located = set().union(*(commits_named(risk.get("codeLocation")) for risk in risks))
-    return named["toRevision"] == {head} and named["fromRevision"] <= {base} and located <= {head}
+    return named["toRevision"] == {head} and named["fromRevision"] == {base} and located <= {head}
 
 
 def to_finding(risk, pre_existing, repo, head, changed_files, important):
@@ -88,13 +88,13 @@ def to_finding(risk, pre_existing, repo, head, changed_files, important):
 def wait_for(client, settings, task, deadline, sleep=None, clock=time.monotonic):
     """Poll the task until it completes. Raises when it ends otherwise or the deadline passes; the caller cancels it."""
     while True:
-        if clock() > deadline:
-            raise SystemExit(f"Ops Agent review did not finish in {settings['timeout_seconds']} s")
-        if task["status"] == "COMPLETED":
+        if task["status"] == "COMPLETED" and clock() <= deadline:
             return task
-        if task["status"] in ENDED:
+        if task["status"] in ENDED and task["status"] != "COMPLETED":
             raise SystemExit(f"Ops Agent review ended as {task['status']}")
         (sleep or time.sleep)(max(0, min(settings["poll_seconds"], deadline - clock())))
+        if clock() >= deadline:  # checked after the wait, so no request starts once the time is up
+            raise SystemExit(f"Ops Agent review did not finish in {settings['timeout_seconds']} s")
         task.update(client.get_backlog_task(agentSpaceId=settings["agent_space_id"], taskId=task["taskId"])["task"])  # in place: the caller sees the last status
 
 
