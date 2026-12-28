@@ -19,6 +19,9 @@ BOT_LOGIN = "github-actions[bot]"
 MAX_BODY = 60000  # GitHub rejects comment bodies over 65536 characters
 
 
+RECOMMENDED_ACTIONS = ("BLOCK", "Deploy with Caution", "Standard Deployment")  # of a managed review service; shown, never enforced
+
+
 def clean(text):
     """Model-written text is untrusted: it must not mention users, create links or inject markup."""
     text = " ".join(str(text).split())
@@ -126,6 +129,13 @@ def review_agents_section(report, results, repo):
             parts += ["", f"### {title}"]
             for result in group:
                 parts += ["", finding_block(result, repo, link_sha), "", "---"]
+    for agent in report.get("review_agents", []):
+        if agent.get("recommended_action") in RECOMMENDED_ACTIONS:  # only the known values: the field comes from the service's report
+            parts += [
+                "",
+                f"> **참고:** {clean(str(agent.get('review_agent')))}의 배포 권고는 **{agent['recommended_action']}** 입니다. "
+                "참고용이며 게이트 판정에는 영향을 주지 않습니다.",
+            ]
     if not (important or minor or human) and not report.get("missing_review_agents"):
         parts += ["", "리뷰 에이전트가 검증된 발견 사항을 보고하지 않았습니다. 리뷰 에이전트가 찾지 못했다는 뜻이지, 문제가 없다는 뜻은 아닙니다."]
     review_agents = ", ".join(f"{s.get('review_agent')} ({s.get('model')})" for s in report.get("review_agents", []))

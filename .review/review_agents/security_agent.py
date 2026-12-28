@@ -178,23 +178,28 @@ def run(name, settings, config, repo, base, head, output, run_id, profile=None):
     ]
     changed_files = set(filter(None, common.git(repo, "diff", "--name-only", "--no-renames", "-z", base, head).split("\0")))
     findings = [to_finding(f, repo, head, changed_files, settings["important_risk_levels"]) for f in reported]
-    findings.sort(key=lambda f: f["severity"] != "important")
+    extra = {"code_review_job_id": job_id, "seconds": int(time.monotonic() - started)}
+    return write_report(name, MODEL, findings, config, repo, base, head, output, extra)
+
+
+def write_report(name, model, findings, config, repo, base, head, output, extra):
+    """Write the findings of a managed review service as the review agent's SARIF file. extra holds the service's own run properties."""
+    findings = sorted(findings, key=lambda f: f["severity"] != "important")
     # The limit applies to findings that pass the anchor check; the others are kept so the verification stage counts them as discarded.
     reader, limit = common.RepoReader(repo), config["max_findings_per_review_agent"]
-    passes = [verify.anchor(reader, common.sarif_result(f, name, MODEL))[0] for f in findings]
+    passes = [verify.anchor(reader, common.sarif_result(f, name, model))[0] for f in findings]
     anchored = [f for f, ok in zip(findings, passes) if ok]
     findings = anchored[:limit] + [f for f, ok in zip(findings, passes) if not ok]
     properties = {
         "review_agent": name,
-        "model": MODEL,
+        "model": model,
         "author_family": common.author_family(repo, base, head),
         "standards_version": "",
         "usage": {},
-        "code_review_job_id": job_id,
-        "seconds": int(time.monotonic() - started),
+        **extra,
         "findings_over_limit": max(0, len(anchored) - limit),
     }
-    results = [common.sarif_result(f, name, MODEL) for f in findings]
+    results = [common.sarif_result(f, name, model) for f in findings]
     common.write_json(output, common.sarif_document(f"review-agent/{name}", results, properties))
     print(f"{len(results)} finding(s) written to {output} after {properties['seconds']} s; {properties['findings_over_limit']} over the limit left out")
     for f in findings:
