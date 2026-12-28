@@ -102,6 +102,10 @@ def main():
         return security_agent.run(
             args.review_agent, review_agent, config, args.repo, args.base, head, args.output, run_id, args.profile
         )
+    if review_agent.get("service") == "aws-ops-agent":  # likewise: the service reads the two commits from GitHub itself
+        import ops_agent
+
+        return ops_agent.run(args.review_agent, review_agent, config, args.repo, args.base, head, args.output, args.profile)
 
     system_prompt = (
         (common.REVIEW_AGENTS_DIR / "prompts" / "_shared.md").read_text(encoding="utf-8")

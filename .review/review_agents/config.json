@@ -36,6 +36,16 @@
       "poll_seconds": 20,
       "important_risk_levels": ["CRITICAL", "HIGH"],
       "skip_confidence": ["FALSE_POSITIVE", "UNCONFIRMED"]
+    },
+    "ops-agent": {
+      "_comment": "Code Change Risk Analysis by AWS Ops Agent, at static depth. The service reads the base commit and the reviewed commit from the GitHub repository connected to the Agent Space, so nothing is uploaded; the repository named here must be that connected repository. A review takes a few minutes.",
+      "service": "aws-ops-agent",
+      "agent_space_id": "c1022fc3-1946-460d-b853-df7b095fdc2d",
+      "repository": "rygh4775/spring-petclinic",
+      "review_depth": "static-analysis",
+      "timeout_seconds": 900,
+      "poll_seconds": 15,
+      "important_severities": ["critical", "high"]
     }
   },
   "judge": {

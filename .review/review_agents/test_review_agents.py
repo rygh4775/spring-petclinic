@@ -19,6 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import comment  # noqa: E402
 import common  # noqa: E402
 import harness  # noqa: E402
+import ops_agent  # noqa: E402
 import review_agent  # noqa: E402
 import security_agent  # noqa: E402
 import verify  # noqa: E402
@@ -388,7 +389,9 @@ class FakeSecurityAgent:
         return {"findings": [f for f in self.findings if f["findingId"] in findingIds], "notFound": []}
 
 
-class SecurityAgentTest(unittest.TestCase):
+class CommittedFileTest(unittest.TestCase):
+    """A repository with FILE committed, for the review agents that read their quotes from the reviewed commit."""
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -403,6 +406,9 @@ class SecurityAgentTest(unittest.TestCase):
     def git(self, *args):
         return subprocess.run(["git", "-C", self.tmp.name, *args], check=True, capture_output=True)
 
+
+
+class SecurityAgentTest(CommittedFileTest):
     def convert(self, finding, changed=(FILE,)):
         return security_agent.to_finding(finding, self.tmp.name, "HEAD", set(changed), ["HIGH"])
 
@@ -472,6 +478,142 @@ class SecurityAgentTest(unittest.TestCase):
         operations = boto3.client("securityagent", region_name="us-east-1").meta.service_model.operation_names
         for name in ("CreateCodeReview", "StartCodeReviewJob", "StopCodeReviewJob", "BatchGetCodeReviewJobs", "ListCodeReviewJobsForCodeReview", "ListFindings", "BatchGetFindings"):
             self.assertIn(name, operations)
+
+
+OPS_SETTINGS = common.load_config()["review_agents"]["ops-agent"]
+
+
+class FakeOpsAgent:
+    """Stands in for the devops-agent client: one task that goes through the given statuses, then its journal."""
+
+    def __init__(self, statuses, report=None):
+        self.statuses, self.report, self.cancelled, self.created = list(statuses), report, [], []
+
+    def task(self):
+        status = self.statuses.pop(0) if len(self.statuses) > 1 else self.statuses[0]
+        return {"task": {"taskId": "t-1", "executionId": "e-1", "status": status}}
+
+    def create_backlog_task(self, **kwargs):
+        self.created.append(kwargs)
+        return self.task()
+
+    def get_backlog_task(self, agentSpaceId, taskId):
+        return self.task()
+
+    def update_backlog_task(self, agentSpaceId, taskId, taskStatus):
+        self.cancelled.append((taskId, taskStatus))
+
+    def list_journal_records(self, agentSpaceId, executionId, nextToken=None):
+        if not nextToken:
+            return {"records": [{"recordType": "agent_message", "content": "{}"}], "nextToken": "more"}
+        return {"records": [{"recordType": "release_analysis_report", "content": json.dumps({"report": self.report})}]}
+
+
+class OpsAgentTest(CommittedFileTest):
+    def risk(self, start=3, severity="high", path=FILE):
+        return {"title": "t", "description": "d", "severity": severity, "filePath": path, "startLine": start, "endLine": start, "suggestedFix": "s"}
+
+    def convert_risk(self, risk, pre_existing=False, changed=(FILE,)):
+        return ops_agent.to_finding(risk, pre_existing, self.tmp.name, "HEAD", set(changed), ["critical", "high"])
+
+    def run_agent(self, client, output="out.sarif", base="HEAD"):
+        session = mock.Mock(client=lambda name, **kw: client)
+        config = {"region": "us-east-1", "max_findings_per_review_agent": 12}
+        with mock.patch("boto3.Session", return_value=session), mock.patch("time.sleep"):
+            return ops_agent.run("ops-agent", OPS_SETTINGS, config, self.tmp.name, base, self.head(), output)
+
+    def head(self):
+        return self.git("rev-parse", "HEAD").stdout.decode().strip()
+
+    def test_risk_is_quoted_from_the_reviewed_commit_and_passes_the_anchor_check(self):
+        converted = self.convert_risk(self.risk())
+        self.assertEqual((converted["file"], converted["quoted_code"].strip()), (FILE, "return p - 1;"))
+        self.assertEqual((converted["severity"], converted["origin"]), ("important", "introduced"))
+        self.assertEqual(verify.anchor(self.reader, common.sarif_result(converted, "ops-agent", ops_agent.MODEL))[0], True)
+
+    def test_pre_existing_risk_and_risk_in_an_untouched_file_are_pre_existing_and_lower_severities_are_minor(self):
+        self.assertEqual(self.convert_risk(self.risk(), pre_existing=True)["origin"], "pre_existing")
+        converted = self.convert_risk(self.risk(severity="low"), changed=["src/B.java"])
+        self.assertEqual((converted["severity"], converted["origin"]), ("minor", "pre_existing"))
+
+    def test_risk_without_a_line_of_the_commit_has_no_quote_and_fails_the_anchor_check(self):
+        for risk in (self.risk(start=999), self.risk(path="src/Missing.java"), {**self.risk(), "startLine": None}, {"title": "t"}):
+            converted = self.convert_risk(risk)
+            self.assertEqual(converted["quoted_code"], "")
+            self.assertEqual(verify.anchor(self.reader, common.sarif_result(converted, "ops-agent", ops_agent.MODEL))[0], False)
+
+    def test_task_names_both_commits_and_static_depth(self):
+        described = json.loads(ops_agent.task_description("o/r", "b" * 40, "h" * 40, "static-analysis"))["agentInput"]
+        self.assertEqual(described["content"]["githubPrContent"], [{"repository": "o/r", "headBranch": "h" * 40, "base": "b" * 40}])
+        self.assertEqual(described["metadata"], {"reviewDepth": "static-analysis", "skipAutomatedTesting": True})
+
+    def test_review_is_polled_and_its_report_written_with_the_recommended_action(self):
+        report = {"recommendedAction": "Deploy with Caution", "risks": [self.risk()], "preExistingRisks": [self.risk(start=2)]}
+        with open(os.path.join(self.tmp.name, FILE), "a", encoding="utf-8") as f:
+            f.write("// changed\n")
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-a", "-m", "c2")
+        report["risks"][0]["codeLocation"] = f"[x](https://github.com/o/r/blob/{self.head()}/{FILE})"
+        report["revisions"] = self.revisions(self.git("rev-parse", "HEAD~1").stdout.decode().strip(), self.head())
+        output = os.path.join(self.tmp.name, "out.sarif")
+        self.assertEqual(self.run_agent(FakeOpsAgent(["IN_PROGRESS", "COMPLETED"], report), output, "HEAD~1"), 0)
+        with open(output, encoding="utf-8") as f:
+            run = json.load(f)["runs"][0]
+        self.assertEqual((run["properties"]["recommended_action"], run["properties"]["model"]), ("Deploy with Caution", "aws-ops-agent"))
+        self.assertEqual([r["properties"]["origin"] for r in run["results"]], ["introduced", "pre_existing"])
+
+    def revisions(self, base, head):
+        link = "[x](https://github.com/o/r/commit/{})"
+        return {"fromRevision": {"revision": link.format(base)}, "toRevision": {"revision": link.format(head)}}
+
+    def test_review_without_a_usable_report_stops_the_review_agent(self):
+        head, other = self.head(), "0" * 40
+        reports = [None, {"recommendedAction": "Insufficient Data", "revisions": self.revisions(head, head)}]
+        # another commit, the two commits swapped, no commit named at all, and a risk located in another commit
+        reports += [{"recommendedAction": "BLOCK", "revisions": r} for r in (self.revisions(head, other), self.revisions(other, head), {}, {'toRevision': self.revisions(head, head)['toRevision']})]
+        reports += [{"recommendedAction": "BLOCK", "revisions": self.revisions(head, head), "risks": [{**self.risk(), "codeLocation": f"/blob/{other}/x"}]}]
+        for report in reports:
+            with self.assertRaises(SystemExit):
+                self.run_agent(FakeOpsAgent(["COMPLETED"], report))
+        self.assertEqual(self.run_agent(FakeOpsAgent(["COMPLETED"], {"recommendedAction": "BLOCK", "revisions": self.revisions(head, head)}), os.path.join(self.tmp.name, "o.sarif")), 0)
+
+    def test_task_whose_creation_reply_was_lost_is_found_by_its_token_and_cancelled(self):
+        client = FakeOpsAgent(["IN_PROGRESS"])
+        create, calls = client.create_backlog_task, []
+
+        def lost_once(**kwargs):
+            calls.append(kwargs["clientToken"])
+            if len(calls) == 1:
+                raise ConnectionError("reply lost")
+            return create(**kwargs)
+
+        client.create_backlog_task = lost_once
+        with self.assertRaises(ConnectionError):
+            self.run_agent(client)
+        self.assertEqual((len(set(calls)), client.cancelled), (1, [("t-1", "CANCELED")]))
+
+    def test_review_that_fails_ends_and_one_that_is_overdue_is_cancelled(self):
+        client = FakeOpsAgent(["IN_PROGRESS", "FAILED"])
+        with self.assertRaises(SystemExit):
+            self.run_agent(client)
+        self.assertEqual(client.cancelled, [])  # it has ended already
+        client = FakeOpsAgent(["IN_PROGRESS"])
+        with mock.patch.dict(OPS_SETTINGS, {"timeout_seconds": -1}), self.assertRaises(SystemExit):
+            self.run_agent(client)
+        self.assertEqual(client.cancelled, [("t-1", "CANCELED")])
+
+    def test_installed_sdk_has_the_task_operations(self):
+        import boto3
+
+        operations = boto3.client("devops-agent", region_name="us-east-1").meta.service_model.operation_names
+        for name in ("CreateBacklogTask", "GetBacklogTask", "UpdateBacklogTask", "ListJournalRecords"):
+            self.assertIn(name, operations)
+
+    def test_comment_shows_the_recommended_action_only_when_it_is_a_known_value(self):
+        report = {"head": "h", "counts": {"reported": 0, "discarded_unanchored": 0, "grouped_duplicates": 0, "rejected_by_judge": 0}}
+        shown = {**report, "review_agents": [{"review_agent": "ops-agent", "model": "aws-ops-agent", "recommended_action": "BLOCK"}]}
+        self.assertIn("**BLOCK**", "\n".join(comment.review_agents_section(shown, [], "o/r")))
+        forged = {**report, "review_agents": [{"review_agent": "ops-agent", "recommended_action": "[x](http://e)"}]}
+        self.assertNotIn("http://e", "\n".join(comment.review_agents_section(forged, [], "o/r")))
 
 
 if __name__ == "__main__":
