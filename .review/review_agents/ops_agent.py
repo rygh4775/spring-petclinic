@@ -43,14 +43,19 @@ def final_report(records):
     return None
 
 
-def reviewed_commits(report):
-    """Full commit ids the report links to, in its revisions and in the code locations of its risks.
+def commits_named(text):
+    return set(re.findall(r"/(?:commit|blob)/([0-9a-f]{40})\b", text or ""))
 
-    The service writes these fields itself and sometimes names only a branch, so the set can be empty."""
+
+def is_review_of(report, base, head):
+    """Whether the report is about the requested change: it must name the reviewed commit as its 'to' revision,
+    must not name another commit as its 'from' revision, and every code location must be in the reviewed commit,
+    because the lines of its risks are read from that commit."""
     revisions = report.get("revisions") or {}
-    texts = [(revisions.get(side) or {}).get("revision") or "" for side in ("fromRevision", "toRevision")]
-    texts += [risk.get("codeLocation") or "" for risk in (report.get("risks") or []) + (report.get("preExistingRisks") or [])]
-    return set(re.findall(r"/(?:commit|blob)/([0-9a-f]{40})\b", " ".join(texts)))
+    named = {side: commits_named((revisions.get(side) or {}).get("revision")) for side in ("fromRevision", "toRevision")}
+    risks = (report.get("risks") or []) + (report.get("preExistingRisks") or [])
+    located = set().union(*(commits_named(risk.get("codeLocation")) for risk in risks))
+    return named["toRevision"] == {head} and named["fromRevision"] <= {base} and located <= {head}
 
 
 def to_finding(risk, pre_existing, repo, head, changed_files, important):
@@ -80,7 +85,7 @@ def to_finding(risk, pre_existing, repo, head, changed_files, important):
     }
 
 
-def wait_for(client, settings, task, deadline, sleep=time.sleep, clock=time.monotonic):
+def wait_for(client, settings, task, deadline, sleep=None, clock=time.monotonic):
     """Poll the task until it completes. Raises when it ends otherwise or the deadline passes; the caller cancels it."""
     while True:
         if clock() > deadline:
@@ -89,7 +94,7 @@ def wait_for(client, settings, task, deadline, sleep=time.sleep, clock=time.mono
             return task
         if task["status"] in ENDED:
             raise SystemExit(f"Ops Agent review ended as {task['status']}")
-        sleep(max(0, min(settings["poll_seconds"], deadline - clock())))
+        (sleep or time.sleep)(max(0, min(settings["poll_seconds"], deadline - clock())))
         task.update(client.get_backlog_task(agentSpaceId=settings["agent_space_id"], taskId=task["taskId"])["task"])  # in place: the caller sees the last status
 
 
@@ -100,6 +105,8 @@ def journal(client, space, execution_id, deadline, clock=time.monotonic):
         if clock() > deadline:
             raise SystemExit("Ops Agent review report could not be read in time")
         page = client.list_journal_records(agentSpaceId=space, executionId=execution_id, **({"nextToken": token} if token else {}))
+        if clock() > deadline:  # a reply that arrives late is not a result either
+            raise SystemExit("Ops Agent review report could not be read in time")
         records += page.get("records", [])
         token = page.get("nextToken")
         if not token:
@@ -119,25 +126,28 @@ def run(name, settings, config, repo, base, head, output, profile=None):
     started = time.monotonic()
     deadline = started + settings["timeout_seconds"]  # for the whole run: retries and reading the report count
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # a cancelled build must reach the cleanup below
+    request = dict(
+        agentSpaceId=space,
+        taskType="CODE_CHANGE_RISK_ANALYSIS",
+        priority="MEDIUM",
+        title=f"Gated review: {repository} {base[:10]}..{head[:10]}",
+        description=task_description(repository, base, head, settings["review_depth"]),
+        clientToken=uuid.uuid4().hex,  # the service returns the same task for the same token
+    )
     task = None
     try:
-        task = client.create_backlog_task(
-            agentSpaceId=space,
-            taskType="CODE_CHANGE_RISK_ANALYSIS",
-            priority="MEDIUM",
-            title=f"Gated review: {repository} {base[:10]}..{head[:10]}",
-            description=task_description(repository, base, head, settings["review_depth"]),
-            clientToken=uuid.uuid4().hex,
-        )["task"]
+        task = client.create_backlog_task(**request)["task"]
         print(f"task {task['taskId']} created", flush=True)
         task = wait_for(client, settings, task, deadline)
     except BaseException:  # failed, overdue, polling error or cancelled: do not leave the review running in the service
-        if task and task.get("status") not in ENDED:
-            try:
+        try:
+            if task is None:  # cut off between the request and its reply: the same token finds the task, if it was created
+                task = client.create_backlog_task(**request)["task"]
+            if task["status"] not in ENDED:
                 client.update_backlog_task(agentSpaceId=space, taskId=task["taskId"], taskStatus="CANCELED")
                 print(f"cancelled task {task['taskId']}", flush=True)
-            except Exception as e:
-                print(f"task {task['taskId']} could not be cancelled: {type(e).__name__}", flush=True)
+        except Exception as e:
+            print(f"the review task could not be cancelled and may still be running: {type(e).__name__}", flush=True)
         raise
 
     report = final_report(journal(client, space, task["executionId"], deadline))
@@ -146,8 +156,8 @@ def run(name, settings, config, repo, base, head, output, profile=None):
     action = report.get("recommendedAction")
     if action not in REVIEWED:  # for example a request for permissions or for more data: the change was not reviewed
         raise SystemExit("Ops Agent review did not reach a recommendation about the change")
-    if reviewed_commits(report) - {base, head}:  # the request named commits, so a report about another one is not a review of this change
-        raise SystemExit("Ops Agent review report refers to a commit that was not requested")
+    if not is_review_of(report, base, head):
+        raise SystemExit("Ops Agent review report is not about the requested commits")
 
     changed_files = set(filter(None, common.git(repo, "diff", "--name-only", "--no-renames", "-z", base, head).split("\0")))
     important = settings["important_severities"]

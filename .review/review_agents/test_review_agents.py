@@ -548,13 +548,12 @@ class OpsAgentTest(CommittedFileTest):
         self.assertEqual(described["metadata"], {"reviewDepth": "static-analysis", "skipAutomatedTesting": True})
 
     def test_review_is_polled_and_its_report_written_with_the_recommended_action(self):
-        link = f"[x](https://github.com/o/r/blob/{self.head()}/{FILE})"
-        report = {"recommendedAction": "Deploy with Caution", "risks": [{**self.risk(), "codeLocation": link}], "preExistingRisks": [self.risk(start=2)]}
+        report = {"recommendedAction": "Deploy with Caution", "risks": [self.risk()], "preExistingRisks": [self.risk(start=2)]}
         with open(os.path.join(self.tmp.name, FILE), "a", encoding="utf-8") as f:
             f.write("// changed\n")
         self.git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-a", "-m", "c2")
-        link = link.replace(link.split("/")[-3], self.head())
-        report["risks"][0]["codeLocation"] = link
+        report["risks"][0]["codeLocation"] = f"[x](https://github.com/o/r/blob/{self.head()}/{FILE})"
+        report["revisions"] = self.revisions(self.git("rev-parse", "HEAD~1").stdout.decode().strip(), self.head())
         output = os.path.join(self.tmp.name, "out.sarif")
         self.assertEqual(self.run_agent(FakeOpsAgent(["IN_PROGRESS", "COMPLETED"], report), output, "HEAD~1"), 0)
         with open(output, encoding="utf-8") as f:
@@ -562,11 +561,35 @@ class OpsAgentTest(CommittedFileTest):
         self.assertEqual((run["properties"]["recommended_action"], run["properties"]["model"]), ("Deploy with Caution", "aws-ops-agent"))
         self.assertEqual([r["properties"]["origin"] for r in run["results"]], ["introduced", "pre_existing"])
 
+    def revisions(self, base, head):
+        link = "[x](https://github.com/o/r/commit/{})"
+        return {"fromRevision": {"revision": link.format(base)}, "toRevision": {"revision": link.format(head)}}
+
     def test_review_without_a_usable_report_stops_the_review_agent(self):
-        other = "https://github.com/o/r/commit/" + "0" * 40
-        for report in (None, {"recommendedAction": "Insufficient Data"}, {"recommendedAction": "BLOCK", "revisions": {"toRevision": {"revision": other}}}):
+        head, other = self.head(), "0" * 40
+        reports = [None, {"recommendedAction": "Insufficient Data", "revisions": self.revisions(head, head)}]
+        # another commit, the two commits swapped, no commit named at all, and a risk located in another commit
+        reports += [{"recommendedAction": "BLOCK", "revisions": r} for r in (self.revisions(head, other), self.revisions(other, head), {})]
+        reports += [{"recommendedAction": "BLOCK", "revisions": self.revisions(head, head), "risks": [{**self.risk(), "codeLocation": f"/blob/{other}/x"}]}]
+        for report in reports:
             with self.assertRaises(SystemExit):
                 self.run_agent(FakeOpsAgent(["COMPLETED"], report))
+        self.assertEqual(self.run_agent(FakeOpsAgent(["COMPLETED"], {"recommendedAction": "BLOCK", "revisions": self.revisions(head, head)}), os.path.join(self.tmp.name, "o.sarif")), 0)
+
+    def test_task_whose_creation_reply_was_lost_is_found_by_its_token_and_cancelled(self):
+        client = FakeOpsAgent(["IN_PROGRESS"])
+        create, calls = client.create_backlog_task, []
+
+        def lost_once(**kwargs):
+            calls.append(kwargs["clientToken"])
+            if len(calls) == 1:
+                raise ConnectionError("reply lost")
+            return create(**kwargs)
+
+        client.create_backlog_task = lost_once
+        with self.assertRaises(ConnectionError):
+            self.run_agent(client)
+        self.assertEqual((len(set(calls)), client.cancelled), (1, [("t-1", "CANCELED")]))
 
     def test_review_that_fails_ends_and_one_that_is_overdue_is_cancelled(self):
         client = FakeOpsAgent(["IN_PROGRESS", "FAILED"])
